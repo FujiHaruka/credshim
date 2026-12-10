@@ -114,15 +114,13 @@ pub async fn fetch_eks_token(
 
 pub(crate) async fn respond(req: Request<Incoming>, live: &Live) -> Response<ProxyBody> {
     let (req, _) = req.into_parts();
-    let path = req.uri.path().to_string();
-    let method = req.method.clone();
     let entry = Entry {
         ingress: "eks_token",
         scheme: "https",
         host: DOCTOR_HOST,
         port: 443,
-        method: &method,
-        path: &path,
+        method: &req.method,
+        path: req.uri.path(),
     };
     let (outcome, labels, response) = issue(&req, live).await;
     audit::record(&entry, Some(&labels), &outcome, response, live)
@@ -163,8 +161,9 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let routing = live.current();
-    let aws = routing.services.aws.clone();
-    let Some((aws, rule)) = aws
+    let Some((aws, rule)) = routing
+        .services
+        .aws
         .as_deref()
         .and_then(|aws| aws.rule_with_dummy(dummy).map(|rule| (aws, rule)))
     else {

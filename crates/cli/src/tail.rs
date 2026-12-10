@@ -81,14 +81,17 @@ fn render(line: &str) -> String {
         serde_json::Value::Null => String::new(),
         other => printable(&other.to_string()),
     };
-    let time = entry["timestamp"].as_str().unwrap_or("-");
-    if text("ingress") == "ssh_agent" {
-        let reason = text("reason");
-        let reason = if reason.is_empty() {
+    let labelled = |name: &str, before: &str, after: &str| {
+        let value = text(name);
+        if value.is_empty() {
             String::new()
         } else {
-            format!(" ({reason})")
-        };
+            format!("{before}{value}{after}")
+        }
+    };
+    let time = entry["timestamp"].as_str().unwrap_or("-");
+    if text("ingress") == "ssh_agent" {
+        let reason = labelled("reason", " (", ")");
         return format!(
             "{time} {decision:<11} ssh {user}@{host_key} [{rules}]{reason} via ssh_agent",
             decision = text("decision"),
@@ -97,12 +100,7 @@ fn render(line: &str) -> String {
             rules = text("rules"),
         );
     }
-    let rules = text("rules");
-    let rules = if rules.is_empty() {
-        String::new()
-    } else {
-        format!(" [{rules}]")
-    };
+    let rules = labelled("rules", " [", "]");
     let service = text("service");
     let operation = text("operation");
     let aws = match (service.is_empty(), operation.is_empty()) {
@@ -112,24 +110,9 @@ fn render(line: &str) -> String {
             region = text("region")
         ),
     };
-    let cluster = text("cluster");
-    let cluster = if cluster.is_empty() {
-        String::new()
-    } else {
-        format!(" eks:{cluster}")
-    };
-    let reason = text("reason");
-    let reason = if reason.is_empty() {
-        String::new()
-    } else {
-        format!(" ({reason})")
-    };
-    let id = text("id");
-    let id = if id.is_empty() {
-        String::new()
-    } else {
-        format!(" id={id}")
-    };
+    let cluster = labelled("cluster", " eks:", "");
+    let reason = labelled("reason", " (", ")");
+    let id = labelled("id", " id=", "");
     format!(
         "{time} {decision:<11} {status} {method} {scheme}://{host}:{port}{path}{rules}{aws}{cluster}{reason} via {ingress}{id}",
         decision = text("decision"),
