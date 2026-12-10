@@ -109,7 +109,7 @@ pub fn token(
         "GET",
         base.as_str(),
         [(K8S_AWS_ID, cluster)].into_iter(),
-        SignableBody::UnsignedPayload,
+        SignableBody::Bytes(&[]),
     )
     .map_err(|_| ResignError::Signing)?;
     let mut settings = SigningSettings::default();
