@@ -1,5 +1,6 @@
 use std::time::SystemTime;
 
+use base64::Engine;
 use credshim_aws::eks::{self, ApiVersion};
 use credshim_aws::{AwsCredentials, AwsKeySpec, AwsRule, AwsRuleError, Reason};
 use secrecy::{ExposeSecret, SecretString};
@@ -60,6 +61,30 @@ fn the_token_signs_the_session_token_like_the_aws_cli() {
     )
     .unwrap();
     assert_eq!(token.expose_secret(), GOLDEN_WITH_SESSION_TOKEN);
+}
+
+#[test]
+fn china_regions_presign_for_the_china_sts_endpoint() {
+    assert_eq!(eks::sts_host(REGION), "sts.ap-northeast-1.amazonaws.com");
+    assert_eq!(
+        eks::sts_host("cn-north-1"),
+        "sts.cn-north-1.amazonaws.com.cn"
+    );
+    let token = eks::token(&credentials(None), CLUSTER, "cn-north-1", signed_at()).unwrap();
+    let encoded = token
+        .expose_secret()
+        .strip_prefix(eks::TOKEN_PREFIX)
+        .unwrap();
+    let url = String::from_utf8(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(encoded)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        url.starts_with("https://sts.cn-north-1.amazonaws.com.cn/?Action=GetCallerIdentity&"),
+        "{url}"
+    );
 }
 
 #[test]

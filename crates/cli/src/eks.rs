@@ -48,6 +48,12 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
     .await?;
     match answer {
         EksToken::Issued(credential) => {
+            if !is_exec_credential(credential.expose_secret()) {
+                bail!(
+                    "the proxy did not answer with an ExecCredential, so it is likely older than this credshim; restart it: {}",
+                    crate::handoff::Handoff::current().restart()
+                );
+            }
             std::io::stdout().write_all(credential.expose_secret().as_bytes())?;
             Ok(())
         }
@@ -58,6 +64,16 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
             )
         }
     }
+}
+
+fn is_exec_credential(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body).is_ok_and(|credential| {
+        credential.get("kind").and_then(serde_json::Value::as_str) == Some("ExecCredential")
+            && credential
+                .pointer("/status/token")
+                .and_then(serde_json::Value::as_str)
+                .is_some()
+    })
 }
 
 fn var(name: &str) -> Option<String> {
@@ -85,18 +101,22 @@ impl AwsFiles {
     }
 
     fn value(&self, profile: &str, key: &str) -> Option<String> {
-        let config_section = if profile == "default" {
-            profile.to_string()
-        } else {
-            format!("profile {profile}")
+        let config_section = format!("profile {profile}");
+        let from_config = |section: &str| {
+            self.config
+                .as_deref()
+                .and_then(|text| ini_value(text, section, key))
         };
         self.credentials
             .as_deref()
             .and_then(|text| ini_value(text, profile, key))
+            .or_else(|| from_config(&config_section))
             .or_else(|| {
-                self.config
-                    .as_deref()
-                    .and_then(|text| ini_value(text, &config_section, key))
+                if profile == "default" {
+                    from_config(profile)
+                } else {
+                    None
+                }
             })
     }
 }
@@ -209,6 +229,30 @@ mod tests {
             Some("us-east-1")
         );
         assert_eq!(files.value("missing", "region"), None);
+    }
+
+    #[test]
+    fn the_default_profile_is_also_read_from_profile_default_in_the_config_file() {
+        let files = AwsFiles {
+            credentials: None,
+            config: Some("[profile default]\nregion = eu-west-1\n".into()),
+        };
+        assert_eq!(
+            files.value("default", "region").as_deref(),
+            Some("eu-west-1")
+        );
+    }
+
+    #[test]
+    fn only_an_exec_credential_with_a_token_counts_as_an_answer() {
+        assert!(is_exec_credential(
+            r#"{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1beta1","spec":{},"status":{"token":"k8s-aws-v1.x"}}"#
+        ));
+        assert!(!is_exec_credential(r#"{"credshim":"doctor","tls":true}"#));
+        assert!(!is_exec_credential(
+            r#"{"kind":"ExecCredential","status":{}}"#
+        ));
+        assert!(!is_exec_credential("not json"));
     }
 
     #[test]

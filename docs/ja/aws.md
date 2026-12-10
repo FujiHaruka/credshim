@@ -10,7 +10,7 @@
 
 - 認証情報を発行する操作（`sts:AssumeRole`・`GetSessionToken`、`iam:CreateAccessKey`、`s3:CreateSession` など37操作）は、ルールによらず拒否する。本物の認証情報が応答で返ってしまうため。
 - SSO OIDC、SSO ポータル、`aws login` の signin のホストへの接続は、AWS の設定が無くても常に拒否する。そのため `aws sso login`（代わりに `credshim aws sso login` を使う）は動かない。
-- AssumeRole するプロファイル、`aws s3 presign`・`aws eks get-token` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
+- AssumeRole するプロファイル、`aws s3 presign` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
 - EKS クラスタの API エンドポイントと EKS の OIDC 発行元は手を加えずに通すので、Terraform や `kubectl` はクラスタ自身の証明書でつながる。`aws eks get-token` で得るクラスタ用のトークンはクライアント側でダミーで署名するため、クラスタはそれに 401（未認証）を返す。トークンは代わりに `credshim aws eks get-token` で得る（[Amazon EKS](#amazon-eks)）。
 
 ## 静的アクセスキー
@@ -127,6 +127,7 @@ credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
 - リージョンは `--region`、`AWS_REGION`、`AWS_DEFAULT_REGION`、プロファイルの `region` の順。
 - プロキシには `HTTPS_PROXY` でつなぎ、CA は `AWS_CA_BUNDLE`（なければ `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`）のものを信頼する。どれも `/etc/credshim/env` が設定する。
 - 出力の `apiVersion` は `aws eks get-token` と同じく `KUBERNETES_EXEC_INFO` に従う（既定は `client.authentication.k8s.io/v1beta1`）。
+- プロキシが `credshim` コマンドより古いと、トークンの代わりに doctor の応答を返し、コマンドは `the proxy did not answer with an ExecCredential` で止まる。`sudo $bin service install` でプロキシを再起動する。
 
 kubeconfig や、Terraform の kubernetes・helm・kubectl プロバイダの `exec` ブロックでは、`aws` の代わりにこれを実行する。
 

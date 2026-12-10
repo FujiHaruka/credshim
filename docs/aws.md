@@ -10,7 +10,7 @@ The commands on this page are for the recommended setup. `$user`, `$bin`, and `c
 
 - Operations that issue credentials (37 operations, such as `sts:AssumeRole`, `GetSessionToken`, `iam:CreateAccessKey`, and `s3:CreateSession`) are denied regardless of the rules, because the response would contain real credentials.
 - Connections to the SSO OIDC, SSO portal, and `aws login` signin hosts are always denied, even with no AWS configuration. So `aws sso login` does not work (use `credshim aws sso login` instead).
-- Profiles that use AssumeRole, client-side signing such as `aws s3 presign` and `aws eks get-token`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
+- Profiles that use AssumeRole, client-side signing such as `aws s3 presign`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
 - EKS cluster API endpoints and the EKS OIDC issuer are passed through untouched, so Terraform and `kubectl` reach them with the cluster's own certificate. The cluster token from `aws eks get-token` is signed on the client side with the dummy, so the cluster answers 401 (unauthorized) to it. Get the token from `credshim aws eks get-token` instead ([Amazon EKS](#amazon-eks)).
 
 ## Static access keys
@@ -127,6 +127,7 @@ credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
 - The region is `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, or the profile's `region`, in that order.
 - The command reaches the proxy through `HTTPS_PROXY` and trusts the CA in `AWS_CA_BUNDLE` (or `NODE_EXTRA_CA_CERTS`, then `SSL_CERT_FILE`). `/etc/credshim/env` sets all of them.
 - The output's `apiVersion` follows `KUBERNETES_EXEC_INFO`, as in `aws eks get-token` (default `client.authentication.k8s.io/v1beta1`).
+- A proxy older than the `credshim` command answers with the doctor report instead of a token, and the command stops with `the proxy did not answer with an ExecCredential`. Restart the proxy with `sudo $bin service install`.
 
 In a kubeconfig, or in the `exec` block of the Terraform kubernetes, helm, and kubectl providers, run it in place of `aws`:
 

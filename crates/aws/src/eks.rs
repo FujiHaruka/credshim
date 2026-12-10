@@ -97,14 +97,25 @@ pub fn check(rule: &AwsRule, cluster: &str, region: &str) -> Result<(), Reason> 
     Ok(())
 }
 
+pub fn sts_host(region: &str) -> String {
+    let domain = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    format!("{SERVICE}.{region}.{domain}")
+}
+
 pub fn token(
     credentials: &AwsCredentials,
     cluster: &str,
     region: &str,
     time: SystemTime,
 ) -> Result<SecretString, ResignError> {
-    let base =
-        format!("https://{SERVICE}.{region}.amazonaws.com/?Action={OPERATION}&Version=2011-06-15");
+    let base = format!(
+        "https://{}/?Action={OPERATION}&Version=2011-06-15",
+        sts_host(region)
+    );
     let request = SignableRequest::new(
         "GET",
         base.as_str(),

@@ -5,7 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{self, HeaderValue};
 use http::{Response, Version};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
@@ -17,6 +17,7 @@ use crate::proxy::ProxyBody;
 use crate::upstream::ALPN_H2;
 
 pub const DOCTOR_HOST: &str = "credshim.test";
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 pub(crate) fn is_doctor_host(host: &str) -> bool {
     host.eq_ignore_ascii_case(DOCTOR_HOST)
@@ -106,18 +107,20 @@ pub enum ProbeError {
         addr: std::net::SocketAddr,
         source: std::io::Error,
     },
-    #[error("the proxy answered the doctor CONNECT with {0:?}")]
+    #[error("the proxy answered the CONNECT to {DOCTOR_HOST} with {0:?}")]
     Refused(String),
     #[error("{0} holds no PEM certificate")]
     NoCertificate(String),
     #[error("TLS with {DOCTOR_HOST} failed ({0}); the proxy is not signing with this CA")]
     Tls(std::io::Error),
-    #[error("doctor request failed: {0}")]
+    #[error("the request to {DOCTOR_HOST} through the proxy failed: {0}")]
     Http(#[from] hyper::Error),
     #[error("timed out talking to the proxy")]
     Timeout,
     #[error("the request to the proxy could not be built")]
     BadRequest,
+    #[error("the proxy's answer is larger than {MAX_ANSWER_BYTES} bytes")]
+    TooLarge,
 }
 
 pub async fn probe(
@@ -248,7 +251,14 @@ async fn send_inner(
         sender.send_request(request(path_and_query)?).await?
     };
     let status = response.status();
-    let body = response.into_body().collect().await?.to_bytes();
+    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
+        .collect()
+        .await
+        .map_err(|err| match err.downcast::<hyper::Error>() {
+            Ok(err) => ProbeError::Http(*err),
+            Err(_) => ProbeError::TooLarge,
+        })?
+        .to_bytes();
     Ok(Answer {
         protocol: if h2 { "h2" } else { "http/1.1" },
         status,
