@@ -1,6 +1,6 @@
 use credshim_aws::{
     AuthError, AwsKeySpec, AwsRule, AwsRuleError, BlockedHost, Decision, Payload, Reason, Scope,
-    SigV4Auth, blocked, is_aws_host,
+    SigV4Auth, blocked, is_aws_host, is_passthrough_host,
 };
 use http::Request;
 use http::request::Parts;
@@ -161,6 +161,26 @@ fn recognises_aws_and_always_blocked_hosts() {
             Some(BlockedHost::SsoOidc),
         ),
         ("oidc.us-east-1.api.aws", Some(BlockedHost::SsoOidc)),
+        ("OIDC.us-east-1.amazonaws.com", Some(BlockedHost::SsoOidc)),
+        (
+            "oidc.cn-north-1.amazonaws.com.cn",
+            Some(BlockedHost::SsoOidc),
+        ),
+        (
+            "oidc.us-east-1.dualstack.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
+        ("oidc.eks.amazonaws.com", Some(BlockedHost::SsoOidc)),
+        (
+            "oidc.eks.us-east-1.x.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
+        ("oidc.eks.ap-northeast-1.amazonaws.com", None),
+        (
+            "oidc-fips.eks.us-east-1.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
+        ("oidc.eks.cn-north-1.amazonaws.com.cn", None),
         (
             "portal.sso.ap-northeast-1.amazonaws.com",
             Some(BlockedHost::SsoPortal),
@@ -174,6 +194,35 @@ fn recognises_aws_and_always_blocked_hosts() {
         ("api.openai.com", None),
     ] {
         assert_eq!(blocked(host), expected, "{host}");
+    }
+}
+
+#[test]
+fn eks_cluster_api_endpoints_and_oidc_issuers_pass_through() {
+    for host in [
+        "A95FBC8B5E2C1D3F4A5B6C7D8E9F0A1B.gr7.ap-northeast-1.eks.amazonaws.com",
+        "a95fbc8b5e2c1d3f4a5b6c7d8e9f0a1b.yl4.us-west-2.eks.amazonaws.com",
+        "oidc.eks.ap-northeast-1.amazonaws.com",
+        "OIDC.EKS.us-east-1.amazonaws.com",
+    ] {
+        assert!(is_passthrough_host(host), "{host}");
+    }
+    for host in [
+        "eks.ap-northeast-1.amazonaws.com",
+        "eks-fips.us-east-1.amazonaws.com",
+        "oidc.ap-northeast-1.amazonaws.com",
+        "oidc.eks.amazonaws.com",
+        "oidc.eks.ap-northeast-1.api.aws",
+        "x.oidc.eks.ap-northeast-1.amazonaws.com",
+        "sts.ap-northeast-1.amazonaws.com",
+        "gr7.ap-northeast-1.eks.amazonaws.com",
+        "A95FBC8B5E2C1D3F4A5B6C7D8E9F0A1.gr7.ap-northeast-1.eks.amazonaws.com",
+        "G95FBC8B5E2C1D3F4A5B6C7D8E9F0A1B.gr7.ap-northeast-1.eks.amazonaws.com",
+        "A95FBC8B5E2C1D3F4A5B6C7D8E9F0A1B.ap-northeast-1.eks.amazonaws.com",
+        "x.A95FBC8B5E2C1D3F4A5B6C7D8E9F0A1B.gr7.ap-northeast-1.eks.amazonaws.com",
+        "A95FBC8B5E2C1D3F4A5B6C7D8E9F0A1B.gr7.ap-northeast-1.eks.amazonaws.com.evil.test",
+    ] {
+        assert!(!is_passthrough_host(host), "{host}");
     }
 }
 

@@ -1,6 +1,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use common::{connect, read_head, tls_over};
@@ -9,7 +10,7 @@ use credshim_core::{InjectSpec, Injector, RuleSet, RuleSpec, Secrets};
 use credshim_mitm::{CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream};
 use credshim_testkit::aws::{UNSIGNED_PAYLOAD, client_sign};
 use credshim_testkit::{
-    AwsKeys, ClientPayload, MockAws, MockUpstream, TestCa, capture_logs, fake_secret,
+    AwsKeys, ClientPayload, LeafCert, MockAws, MockUpstream, TestCa, capture_logs, fake_secret,
     install_crypto_provider, pattern,
 };
 use futures_util::StreamExt;
@@ -18,6 +19,7 @@ use rustls::RootCertStore;
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use tokio::time::timeout;
 
 const REGION: &str = "ap-northeast-1";
 const STS: &str = "sts.ap-northeast-1.amazonaws.com";
@@ -27,8 +29,11 @@ const BUCKET: &str = "credshim-bucket";
 const S3: &str = "credshim-bucket.s3.ap-northeast-1.amazonaws.com";
 const IAM: &str = "iam.amazonaws.com";
 const COGNITO: &str = "cognito-identity.ap-northeast-1.amazonaws.com";
+const EKS: &str = "eks.ap-northeast-1.amazonaws.com";
+const EKS_CLUSTER: &str = "a95fbc8b5e2c1d3f4a5b6c7d8e9f0a1b.gr7.ap-northeast-1.eks.amazonaws.com";
+const EKS_OIDC: &str = "oidc.eks.ap-northeast-1.amazonaws.com";
 const OPENAI: &str = "api.openai.com";
-const AWS_HOSTS: [&str; 6] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO];
+const AWS_HOSTS: [&str; 7] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO, EKS];
 
 const DUMMY: &str = "CREDSHIMDUMMYAWSACCESSKEY0001";
 const OPENAI_DUMMY: &str = "sk-credshim-openai-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -39,6 +44,9 @@ struct Fixture {
     dev_ca: Arc<CertificateAuthority>,
     mock: MockAws,
     other: MockUpstream,
+    cluster_ca: TestCa,
+    cluster_leaf: LeafCert,
+    _cluster: MockUpstream,
     real: AwsKeys,
     dummy: AwsKeys,
     _dir: tempfile::TempDir,
@@ -64,6 +72,9 @@ impl Fixture {
         let other = MockUpstream::https(upstream_ca.issue(&[OPENAI]))
             .start()
             .await;
+        let cluster_ca = TestCa::with_name("kubernetes");
+        let cluster_leaf = cluster_ca.issue(&[EKS_CLUSTER, EKS_OIDC]);
+        let cluster = MockUpstream::https(cluster_leaf.clone()).start().await;
         let dir = tempfile::tempdir().unwrap();
         let dev_ca = Arc::new(CertificateAuthority::init(dir.path()).unwrap());
         let mut overrides: std::collections::HashMap<String, std::net::SocketAddr> = AWS_HOSTS
@@ -71,6 +82,8 @@ impl Fixture {
             .map(|host| (host.to_string(), mock.addr()))
             .collect();
         overrides.insert(OPENAI.to_string(), other.addr());
+        overrides.insert(EKS_CLUSTER.to_string(), cluster.addr());
+        overrides.insert(EKS_OIDC.to_string(), cluster.addr());
         let upstream = Upstream::with_testing_hooks(TestingHooks {
             extra_trust_anchors: vec![upstream_ca.cert_der()],
             resolve_overrides: overrides,
@@ -144,6 +157,9 @@ impl Fixture {
             dev_ca,
             mock,
             other,
+            cluster_ca,
+            cluster_leaf,
+            _cluster: cluster,
             real,
             dummy,
             _dir: dir,
@@ -357,6 +373,8 @@ async fn rest_xml_s3_requests_are_resigned_with_their_declared_payload_hash() {
     logs.assert_absent(&f.secrets());
 }
 
+const PHASE_LIMIT: Duration = Duration::from_secs(30);
+
 fn aws_chunked(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for chunk in data.chunks(64 * 1024) {
@@ -404,17 +422,27 @@ async fn s3_aws_chunked_upload_with_expect_continue_streams_past_the_body_limit(
     assert!(connected.starts_with("HTTP/1.1 200"), "{connected}");
     let mut tls = tls_over(tcp, f.roots(), S3, true).await.unwrap();
     tls.write_all(head.as_bytes()).await.unwrap();
-    let interim = read_head(&mut tls).await;
+    tls.flush().await.unwrap();
+    let interim = timeout(PHASE_LIMIT, read_head(&mut tls))
+        .await
+        .expect("no 100 Continue after the request head");
     assert!(interim.starts_with("HTTP/1.1 100"), "{interim}");
-    for piece in encoded.chunks(256 * 1024) {
-        tls.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
-            .await
-            .unwrap();
-        tls.write_all(piece).await.unwrap();
-        tls.write_all(b"\r\n").await.unwrap();
-    }
-    tls.write_all(b"0\r\n\r\n").await.unwrap();
-    let response = read_head(&mut tls).await;
+    timeout(PHASE_LIMIT, async {
+        for piece in encoded.chunks(256 * 1024) {
+            tls.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
+                .await
+                .unwrap();
+            tls.write_all(piece).await.unwrap();
+            tls.write_all(b"\r\n").await.unwrap();
+        }
+        tls.write_all(b"0\r\n\r\n").await.unwrap();
+        tls.flush().await.unwrap();
+    })
+    .await
+    .expect("the proxy stopped reading the request body");
+    let response = timeout(PHASE_LIMIT, read_head(&mut tls))
+        .await
+        .expect("no response after the whole request body was sent");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(f.mock.object(BUCKET, "big.bin"), Some(data));
     assert_eq!(f.verified(), 1);
@@ -714,6 +742,31 @@ async fn aws_hosts_without_a_dummy_pass_through_untouched() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let requests = f.mock.requests();
     assert_eq!(requests[0].headers["authorization"], sent);
+}
+
+#[tokio::test]
+async fn eks_cluster_and_oidc_issuer_hosts_are_tunnelled_not_intercepted() {
+    let f = Fixture::new().await;
+
+    for host in [EKS_CLUSTER, EKS_OIDC] {
+        let (tcp, head) = connect(f.proxy.local_addr(), &format!("{host}:443")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{host}: {head}");
+        let tls = tls_over(tcp, f.cluster_ca.root_store(), host, true)
+            .await
+            .unwrap_or_else(|err| panic!("{host} was not tunnelled: {err}"));
+        assert_eq!(
+            tls.get_ref().1.peer_certificates().unwrap()[0],
+            f.cluster_leaf.cert_der
+        );
+    }
+
+    for host in [EKS, STS] {
+        let (tcp, head) = connect(f.proxy.local_addr(), &format!("{host}:443")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tls_over(tcp, f.roots(), host, true)
+            .await
+            .unwrap_or_else(|err| panic!("{host} was not served a dev CA leaf: {err}"));
+    }
 }
 
 #[tokio::test]

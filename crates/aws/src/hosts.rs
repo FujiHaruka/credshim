@@ -11,6 +11,7 @@ const AWS_DOMAINS: [&str; 4] = [
 ];
 const SSO_OIDC_LABELS: [&str; 2] = ["oidc", "oidc-fips"];
 const SSO_PORTAL_PREFIXES: [&str; 2] = ["portal.sso.", "portal.sso-fips."];
+const EKS_CLUSTER_ID_LEN: usize = 32;
 const SIGNIN_DOMAINS: [&str; 3] = ["signin.aws.amazon.com", "signin.aws", "signin.amazonaws.cn"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,11 +43,11 @@ pub fn blocked(host: &str) -> Option<BlockedHost> {
     {
         return Some(BlockedHost::Signin);
     }
-    if !AWS_DOMAINS.iter().any(|domain| is_under(&host, domain)) {
-        return None;
-    }
-    let first = host.split('.').next().unwrap_or_default();
-    if SSO_OIDC_LABELS.contains(&first) {
+    let rest = AWS_DOMAINS
+        .iter()
+        .find_map(|domain| host.strip_suffix(domain)?.strip_suffix('.'))?;
+    let first = rest.split('.').next().unwrap_or_default();
+    if SSO_OIDC_LABELS.contains(&first) && !is_eks_oidc_issuer(rest) {
         return Some(BlockedHost::SsoOidc);
     }
     if SSO_PORTAL_PREFIXES
@@ -56,6 +57,31 @@ pub fn blocked(host: &str) -> Option<BlockedHost> {
         return Some(BlockedHost::SsoPortal);
     }
     None
+}
+
+pub fn is_passthrough_host(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let Some(rest) = host.strip_suffix(&format!(".{AWS_DOMAIN}")) else {
+        return false;
+    };
+    is_eks_oidc_issuer(rest) || is_eks_cluster_endpoint(rest)
+}
+
+fn is_eks_oidc_issuer(rest: &str) -> bool {
+    rest.strip_prefix("oidc.eks.")
+        .is_some_and(|region| !region.is_empty() && !region.contains('.'))
+}
+
+fn is_eks_cluster_endpoint(rest: &str) -> bool {
+    match rest.split('.').collect::<Vec<_>>().as_slice() {
+        [id, shard, region, "eks"] => {
+            id.len() == EKS_CLUSTER_ID_LEN
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+                && !shard.is_empty()
+                && !region.is_empty()
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn has_prefix(host: &str, prefix: &str) -> bool {

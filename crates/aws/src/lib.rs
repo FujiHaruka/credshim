@@ -18,7 +18,7 @@ use credshim_core::{Limiter, OverLimit, Permit};
 use http::request::Parts;
 
 pub use auth::{AuthError, Scope, SigV4Auth};
-pub use hosts::{AWS_DOMAIN, BlockedHost, blocked, is_aws_host};
+pub use hosts::{AWS_DOMAIN, BlockedHost, blocked, is_aws_host, is_passthrough_host};
 pub use policy::{Decision, Denial, Labels, Payload, Reason, Resign};
 pub use resign::{AwsCredentials, CredentialsError, ResignError, Signer, resign};
 pub use rule::{AwsKeySpec, AwsRule, AwsRuleError, AwsSsoRoleSpec, Source, SsoRole};
