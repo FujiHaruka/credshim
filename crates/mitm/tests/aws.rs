@@ -1,6 +1,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use common::{connect, read_head, tls_over};
@@ -18,6 +19,7 @@ use rustls::RootCertStore;
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
+use tokio::time::timeout;
 
 const REGION: &str = "ap-northeast-1";
 const STS: &str = "sts.ap-northeast-1.amazonaws.com";
@@ -371,6 +373,8 @@ async fn rest_xml_s3_requests_are_resigned_with_their_declared_payload_hash() {
     logs.assert_absent(&f.secrets());
 }
 
+const PHASE_LIMIT: Duration = Duration::from_secs(30);
+
 fn aws_chunked(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for chunk in data.chunks(64 * 1024) {
@@ -418,17 +422,27 @@ async fn s3_aws_chunked_upload_with_expect_continue_streams_past_the_body_limit(
     assert!(connected.starts_with("HTTP/1.1 200"), "{connected}");
     let mut tls = tls_over(tcp, f.roots(), S3, true).await.unwrap();
     tls.write_all(head.as_bytes()).await.unwrap();
-    let interim = read_head(&mut tls).await;
+    tls.flush().await.unwrap();
+    let interim = timeout(PHASE_LIMIT, read_head(&mut tls))
+        .await
+        .expect("no 100 Continue after the request head");
     assert!(interim.starts_with("HTTP/1.1 100"), "{interim}");
-    for piece in encoded.chunks(256 * 1024) {
-        tls.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
-            .await
-            .unwrap();
-        tls.write_all(piece).await.unwrap();
-        tls.write_all(b"\r\n").await.unwrap();
-    }
-    tls.write_all(b"0\r\n\r\n").await.unwrap();
-    let response = read_head(&mut tls).await;
+    timeout(PHASE_LIMIT, async {
+        for piece in encoded.chunks(256 * 1024) {
+            tls.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
+                .await
+                .unwrap();
+            tls.write_all(piece).await.unwrap();
+            tls.write_all(b"\r\n").await.unwrap();
+        }
+        tls.write_all(b"0\r\n\r\n").await.unwrap();
+        tls.flush().await.unwrap();
+    })
+    .await
+    .expect("the proxy stopped reading the request body");
+    let response = timeout(PHASE_LIMIT, read_head(&mut tls))
+        .await
+        .expect("no response after the whole request body was sent");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(f.mock.object(BUCKET, "big.bin"), Some(data));
     assert_eq!(f.verified(), 1);
