@@ -394,7 +394,12 @@ impl Handler {
                     "the proxy has no CA yet, so it cannot answer the doctor check; create one with `credshim ca init`",
                 ));
             };
-            doctor::serve_tls(hyper::upgrade::on(&mut req), ca, self.handshake_timeout);
+            doctor::serve_tls(
+                hyper::upgrade::on(&mut req),
+                ca,
+                self.handshake_timeout,
+                self.live.clone(),
+            );
             return Response::new(empty());
         }
         if let Some(blocked) = credshim_aws::blocked(&host) {

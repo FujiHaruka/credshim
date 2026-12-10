@@ -19,6 +19,7 @@ pub struct AwsKeySpec {
     pub services: Option<Vec<String>>,
     pub regions: Option<Vec<String>>,
     pub operations: Option<Vec<String>>,
+    pub eks_clusters: Option<Vec<String>>,
     #[serde(default)]
     pub limits: Limits,
 }
@@ -34,6 +35,7 @@ pub struct AwsSsoRoleSpec {
     pub services: Option<Vec<String>>,
     pub regions: Option<Vec<String>>,
     pub operations: Option<Vec<String>>,
+    pub eks_clusters: Option<Vec<String>>,
     #[serde(default)]
     pub limits: Limits,
 }
@@ -62,6 +64,7 @@ pub struct AwsRule {
     services: Option<BTreeSet<String>>,
     regions: Option<BTreeSet<String>>,
     operations: Option<Vec<OperationPattern>>,
+    eks_clusters: BTreeSet<String>,
     limits: Limits,
 }
 
@@ -69,6 +72,7 @@ struct Filters<'a> {
     services: Option<&'a [String]>,
     regions: Option<&'a [String]>,
     operations: Option<&'a [String]>,
+    eks_clusters: Option<&'a [String]>,
     limits: Limits,
 }
 
@@ -148,6 +152,10 @@ pub enum AwsRuleError {
     InvalidOperation { rule: String, value: String },
     #[error("aws_key {0:?}: operations must list at least one operation")]
     NoOperations(String),
+    #[error(
+        "aws_key {0:?}: eks_clusters must list at least one EKS cluster name (1..=100 letters, digits, '-' or '_', starting with a letter or digit)"
+    )]
+    InvalidEksClusters(String),
     #[error("aws_key {0:?}: limits must be positive")]
     ZeroLimit(String),
     #[error(transparent)]
@@ -216,6 +224,7 @@ impl AwsRule {
                 services: spec.services.as_deref(),
                 regions: spec.regions.as_deref(),
                 operations: spec.operations.as_deref(),
+                eks_clusters: spec.eks_clusters.as_deref(),
                 limits: spec.limits,
             },
         )
@@ -258,6 +267,7 @@ impl AwsRule {
                 services: spec.services.as_deref(),
                 regions: spec.regions.as_deref(),
                 operations: spec.operations.as_deref(),
+                eks_clusters: spec.eks_clusters.as_deref(),
                 limits: spec.limits,
             },
         )
@@ -278,6 +288,7 @@ impl AwsRule {
         let services = filter(&name, "services", filters.services)?;
         let regions = filter(&name, "regions", filters.regions)?;
         let operations = operations(&name, filters.operations)?;
+        let eks_clusters = eks_clusters(&name, filters.eks_clusters)?;
         let limits = filters.limits;
         if [limits.per_minute, limits.per_day, limits.concurrent].contains(&Some(0)) {
             return Err(AwsRuleError::ZeroLimit(name));
@@ -289,12 +300,21 @@ impl AwsRule {
             services,
             regions,
             operations,
+            eks_clusters,
             limits,
         })
     }
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    pub fn eks_clusters(&self) -> &BTreeSet<String> {
+        &self.eks_clusters
+    }
+
+    pub fn issues_eks_token(&self, cluster: &str) -> bool {
+        self.eks_clusters.contains(cluster)
     }
 
     pub fn refuses_operation(&self, service: &str, candidates: &[String]) -> bool {
@@ -381,6 +401,20 @@ fn operations(
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
+}
+
+fn eks_clusters(rule: &str, values: Option<&[String]>) -> Result<BTreeSet<String>, AwsRuleError> {
+    let Some(values) = values else {
+        return Ok(BTreeSet::new());
+    };
+    if values.is_empty()
+        || !values
+            .iter()
+            .all(|value| crate::eks::is_cluster_name(value))
+    {
+        return Err(AwsRuleError::InvalidEksClusters(rule.to_string()));
+    }
+    Ok(values.iter().cloned().collect())
 }
 
 fn filter(

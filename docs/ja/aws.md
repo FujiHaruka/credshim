@@ -11,7 +11,7 @@
 - 認証情報を発行する操作（`sts:AssumeRole`・`GetSessionToken`、`iam:CreateAccessKey`、`s3:CreateSession` など37操作）は、ルールによらず拒否する。本物の認証情報が応答で返ってしまうため。
 - SSO OIDC、SSO ポータル、`aws login` の signin のホストへの接続は、AWS の設定が無くても常に拒否する。そのため `aws sso login`（代わりに `credshim aws sso login` を使う）は動かない。
 - AssumeRole するプロファイル、`aws s3 presign`・`aws eks get-token` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
-- EKS クラスタの API エンドポイントと EKS の OIDC 発行元は手を加えずに通すので、Terraform や `kubectl` はクラスタ自身の証明書でつながる。ただし `aws eks get-token` で得るクラスタ用のトークンはクライアント側で署名するため、クラスタは 401（未認証）を返す。
+- EKS クラスタの API エンドポイントと EKS の OIDC 発行元は手を加えずに通すので、Terraform や `kubectl` はクラスタ自身の証明書でつながる。`aws eks get-token` で得るクラスタ用のトークンはクライアント側でダミーで署名するため、クラスタはそれに 401（未認証）を返す。トークンは代わりに `credshim aws eks get-token` で得る（[Amazon EKS](#amazon-eks)）。
 
 ## 静的アクセスキー
 
@@ -42,6 +42,7 @@ services = ["sts", "s3", "dynamodb"]         # 省略すると全サービス（
 regions = ["ap-northeast-1"]                 # 省略すると全リージョン
 operations = ["sts:GetCallerIdentity", "s3:GetObject", "s3:ListObjects*", "dynamodb:Describe*"]
 limits = { per_minute = 120, per_day = 5000, concurrent = 8 }
+eks_clusters = ["my-cluster"]                # EKS クラスタのトークン。省略すると発行しない（Amazon EKS を参照）
 ```
 
 - `services` は署名のスコープに入るサービス名で照合する。
@@ -49,7 +50,7 @@ limits = { per_minute = 120, per_day = 5000, concurrent = 8 }
 - 許可リストを作るには、まず `operations` を書かずに使い、`credshim-svc tail` の `operation` に出る操作名を集めるとよい。
 - 同じ形のリクエストに当てはまる操作が複数あるとき（たとえば `GetBucketLifecycle` と `GetBucketLifecycleConfiguration`）は、その両方を許可する必要がある。
 - `limits` を超えると `CredShimLimitExceeded` の 429。
-- `services`・`regions`・`operations`・`limits` は SSO のロールにも書ける。
+- `services`・`regions`・`operations`・`limits`・`eks_clusters` は SSO のロールにも書ける。
 - `[aws] max_body_bytes` は、S3 以外で署名のために読むボディの上限（既定 16MiB）。
 
 ## AWS IAM Identity Center（SSO）
@@ -95,3 +96,69 @@ regions = ["ap-northeast-1"]
 - `login` は既定で、同じコンピューターのブラウザで開く URL を表示する。macOS では、実行したセッションの既定のブラウザでその URL を開きもする。ページが開かなければ、表示された URL を自分で開く。アクセスを許可するとブラウザが `http://127.0.0.1:<port>/oauth/callback` に戻り、`login` はそれを最大10分待つ。推奨構成では、URL は管理者のセッションのブラウザで開く。
 - ブラウザが `login` を実行しているコンピューターに戻れないとき（管理者のセッションが別のコンピューターからの SSH ログインのときなど）は、`--use-device-code` を付ける。`login` は、スマートフォンなどどこのブラウザでも承認できる URL とコードを表示する。
 - 許可するのは、管理者のセッションで `login` を実行した直後にそのセッションのブラウザに開いたページか、`login` が表示した URL から自分で開いたページだけ。エージェントは自分でログインを始めて、見た目が同じページを開発ユーザーのブラウザに開けるので、開発ユーザーのブラウザに出たログインのページは許可しない。`--use-device-code` では、覚えのないデバイスコードを承認しない。[脅威モデル](threat-model.md#aws-認証情報) を参照。
+
+## Amazon EKS
+
+`aws eks get-token` はクラスタ用のトークンを自分で作る。持っているアクセスキーで `sts:GetCallerIdentity` の URL に署名し、クラスタは誰が署名したかを STS に問い合わせる。ダミーで署名したトークンは拒否され、クラスタのエンドポイントはクライアントが証明書をピン留めするトンネルなので、プロキシが途中でトークンを差し替えることもできない。そこで `credshim aws eks get-token` がプロキシにトークンを頼む。プロキシはルールの本物の認証情報で署名し、クライアントに渡す。クライアントが本物の認証情報から作った値を受け取るのはここだけなので、ルールにクラスタを書かない限り発行しない。
+
+```toml
+[[aws_sso_role]]                     # [[aws_key]] でもよい
+name = "aws-sso"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "Developer"
+eks_clusters = ["my-cluster"]        # このルールでトークンを発行してよいクラスタの名前
+```
+
+- トークンは期限まで、プロキシを通さなくてもクラスタに使える。クラスタが受け付けるのは約15分で、出力の期限は `aws eks get-token` と同じく14分後。中身は本物のアクセスキー ID と、SSO のロールなら本物のセッショントークンで、シークレットアクセスキーは含まない。署名が有効なのは、そのクラスタ名での `sts:GetCallerIdentity` だけ。[脅威モデル](threat-model.md#aws-認証情報) を参照。
+- プロキシは要求を、クラスタのリージョンでの `sts:GetCallerIdentity` の呼び出しとして確かめる。`services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:GetCallerIdentity` を足す。`eks_clusters` に無いクラスタは 403（`not_allowed`）。
+- 発行したトークンはすべて、判定 `eks_token`、ルール、クラスタ、リージョンとともに監査ログに残る。トークン自体はログに出さない。
+- `credshim config check` は、クラスタを書いたルールに `!!` を付ける。
+
+```sh
+# 開発ユーザーのセッション
+. /etc/credshim/env
+set -a; . /etc/credshim/keys.env; set +a
+credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
+```
+
+- ルールはダミーのアクセスキー ID で決まる。探し方は `aws` コマンドと同じで、`AWS_ACCESS_KEY_ID`、次にプロファイル（`--profile`、`AWS_PROFILE`、なければ `default`）を `AWS_SHARED_CREDENTIALS_FILE`（既定 `~/.aws/credentials`）、`AWS_CONFIG_FILE`（既定 `~/.aws/config`）の順に見る。`--profile` を付けると `AWS_ACCESS_KEY_ID` は見ない。
+- リージョンは `--region`、`AWS_REGION`、`AWS_DEFAULT_REGION`、プロファイルの `region` の順。
+- プロキシには `HTTPS_PROXY` でつなぎ、CA は `AWS_CA_BUNDLE`（なければ `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`）のものを信頼する。どれも `/etc/credshim/env` が設定する。
+- 出力の `apiVersion` は `aws eks get-token` と同じく `KUBERNETES_EXEC_INFO` に従う（既定は `client.authentication.k8s.io/v1beta1`）。
+
+kubeconfig や、Terraform の kubernetes・helm・kubectl プロバイダの `exec` ブロックでは、`aws` の代わりにこれを実行する。
+
+```yaml
+users:
+- name: my-cluster
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: credshim
+      args: [aws, eks, get-token, --cluster-name, my-cluster, --region, ap-northeast-1]
+      env:
+      - name: AWS_PROFILE
+        value: aws-sso
+```
+
+設定が `command: aws` で変えられないときは、`PATH` の前のほうに `aws` という名前のラッパーを置く。`eks get-token` のときは残りの引数（`--region`・`--profile` などのグローバルオプションも含め、順番は問わない）で `credshim aws eks get-token` を実行し、それ以外は本物の `aws` を実行する。
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+real_aws=/usr/local/bin/aws
+rest=() eks=0 get_token=0
+for arg in "$@"; do
+  case "$eks:$get_token:$arg" in
+    0:0:eks) eks=1 ;;
+    1:0:get-token) get_token=1 ;;
+    *) rest+=("$arg") ;;
+  esac
+done
+if [ "$get_token" = 1 ]; then
+  exec credshim aws eks get-token "${rest[@]}"
+fi
+exec "$real_aws" "$@"
+```

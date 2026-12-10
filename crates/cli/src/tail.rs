@@ -112,6 +112,12 @@ fn render(line: &str) -> String {
             region = text("region")
         ),
     };
+    let cluster = text("cluster");
+    let cluster = if cluster.is_empty() {
+        String::new()
+    } else {
+        format!(" eks:{cluster}")
+    };
     let reason = text("reason");
     let reason = if reason.is_empty() {
         String::new()
@@ -125,7 +131,7 @@ fn render(line: &str) -> String {
         format!(" id={id}")
     };
     format!(
-        "{time} {decision:<11} {status} {method} {scheme}://{host}:{port}{path}{rules}{aws}{reason} via {ingress}{id}",
+        "{time} {decision:<11} {status} {method} {scheme}://{host}:{port}{path}{rules}{aws}{cluster}{reason} via {ingress}{id}",
         decision = text("decision"),
         status = text("status"),
         method = text("method"),
@@ -187,6 +193,34 @@ mod tests {
         assert_eq!(
             render(&line),
             "t deny        403 POST https://sts.ap-northeast-1.amazonaws.com:443/ [aws-dev] aws:sts/ap-northeast-1:AssumeRole (credential_operation) via connect"
+        );
+    }
+
+    #[test]
+    fn eks_tokens_show_the_cluster() {
+        let line = serde_json::json!({
+            "timestamp": "t",
+            "fields": {
+                "ingress": "eks_token",
+                "decision": "eks_token",
+                "status": 200,
+                "method": "GET",
+                "scheme": "https",
+                "host": "credshim.test",
+                "port": 443,
+                "path": "/aws/eks/token",
+                "rules": "ctx-prd",
+                "service": "sts",
+                "region": "ap-northeast-1",
+                "operation": "GetCallerIdentity",
+                "cluster": "ctx-eks-cluster",
+                "reason": "",
+            }
+        })
+        .to_string();
+        assert_eq!(
+            render(&line),
+            "t eks_token   200 GET https://credshim.test:443/aws/eks/token [ctx-prd] aws:sts/ap-northeast-1:GetCallerIdentity eks:ctx-eks-cluster via eks_token"
         );
     }
 }

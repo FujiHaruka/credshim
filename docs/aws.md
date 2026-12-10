@@ -11,7 +11,7 @@ The commands on this page are for the recommended setup. `$user`, `$bin`, and `c
 - Operations that issue credentials (37 operations, such as `sts:AssumeRole`, `GetSessionToken`, `iam:CreateAccessKey`, and `s3:CreateSession`) are denied regardless of the rules, because the response would contain real credentials.
 - Connections to the SSO OIDC, SSO portal, and `aws login` signin hosts are always denied, even with no AWS configuration. So `aws sso login` does not work (use `credshim aws sso login` instead).
 - Profiles that use AssumeRole, client-side signing such as `aws s3 presign` and `aws eks get-token`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
-- EKS cluster API endpoints and the EKS OIDC issuer are passed through untouched, so Terraform and `kubectl` reach them with the cluster's own certificate. But the cluster token from `aws eks get-token` is signed on the client side, so the cluster answers 401 (unauthorized).
+- EKS cluster API endpoints and the EKS OIDC issuer are passed through untouched, so Terraform and `kubectl` reach them with the cluster's own certificate. The cluster token from `aws eks get-token` is signed on the client side with the dummy, so the cluster answers 401 (unauthorized) to it. Get the token from `credshim aws eks get-token` instead ([Amazon EKS](#amazon-eks)).
 
 ## Static access keys
 
@@ -42,6 +42,7 @@ services = ["sts", "s3", "dynamodb"]         # all services if omitted (execute-
 regions = ["ap-northeast-1"]                 # all regions if omitted
 operations = ["sts:GetCallerIdentity", "s3:GetObject", "s3:ListObjects*", "dynamodb:Describe*"]
 limits = { per_minute = 120, per_day = 5000, concurrent = 8 }
+eks_clusters = ["my-cluster"]                # EKS cluster tokens; none if omitted (see Amazon EKS)
 ```
 
 - `services` matches the service name in the signing scope.
@@ -49,7 +50,7 @@ limits = { per_minute = 120, per_day = 5000, concurrent = 8 }
 - To build the allowlist, first use it without `operations` and collect the operation names shown in `operation` in `credshim-svc tail`.
 - When more than one operation matches the same request shape (for example `GetBucketLifecycle` and `GetBucketLifecycleConfiguration`), you must allow both.
 - Exceeding `limits` gives a 429 `CredShimLimitExceeded`.
-- `services`, `regions`, `operations`, and `limits` can also be set on SSO roles.
+- `services`, `regions`, `operations`, `limits`, and `eks_clusters` can also be set on SSO roles.
 - `[aws] max_body_bytes` limits the body read for signing, for services other than S3 (default 16 MiB).
 
 ## AWS IAM Identity Center (SSO)
@@ -95,3 +96,69 @@ regions = ["ap-northeast-1"]
 - By default `login` prints a URL to open in a browser on the same computer. On macOS it also opens the URL in the default browser of the session that runs it; if no page opens, open the printed URL yourself. After you allow the access, the browser comes back to `http://127.0.0.1:<port>/oauth/callback`, where `login` waits for up to 10 minutes. In the recommended setup, open the URL in the admin session's browser.
 - When the browser cannot come back to the computer that runs `login` (for example, the admin session is an SSH login from another computer), add `--use-device-code`. `login` then shows a URL and a code that you can approve in a browser anywhere, such as on a phone.
 - Allow only a page that opened in the admin session's browser right after you ran `login` there, or that you opened yourself from the URL that `login` printed. An agent can start a login of its own and open a page that looks the same in the developer user's browser, so never allow a login page that appears in the developer user's browser. With `--use-device-code`, do not approve a device code you do not recognize. See the [threat model](threat-model.md#aws-credentials).
+
+## Amazon EKS
+
+`aws eks get-token` makes the cluster token itself: it signs a `sts:GetCallerIdentity` URL with the access key it holds, and the cluster asks STS who signed it. A token signed with a dummy is refused, and the cluster endpoint is a tunnel whose certificate clients pin, so the proxy cannot swap the token on the way. Instead, `credshim aws eks get-token` asks the proxy for the token. The proxy signs it with the rule's real credentials and gives it to the client. This is the one place where the client gets a value made from the real credentials, so it is off unless the rule lists the cluster.
+
+```toml
+[[aws_sso_role]]                     # or [[aws_key]]
+name = "aws-sso"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "Developer"
+eks_clusters = ["my-cluster"]        # names of the clusters this rule may get tokens for
+```
+
+- The token works against the cluster without the proxy until it expires. The cluster accepts it for about 15 minutes, and the output says it expires in 14, as `aws eks get-token` does. It holds the real access key ID and, for an SSO role, the real session token, but not the secret access key. Its signature is good only for `sts:GetCallerIdentity` with that cluster name. See the [threat model](threat-model.md#aws-credentials).
+- The proxy checks the request as a `sts:GetCallerIdentity` call in the cluster's region: `services`, `regions`, `operations`, and `limits` apply. With an `operations` list, add `sts:GetCallerIdentity` to it. A cluster that is not in `eks_clusters` gets 403 (`not_allowed`).
+- Every token is in the audit log with the decision `eks_token`, the rule, the cluster, and the region. The token itself is not logged.
+- `credshim config check` marks the rules that list clusters with `!!`.
+
+```sh
+# developer session
+. /etc/credshim/env
+set -a; . /etc/credshim/keys.env; set +a
+credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
+```
+
+- The dummy access key ID picks the rule. It is looked up the way the `aws` command looks up keys: `AWS_ACCESS_KEY_ID`, then the profile (`--profile`, `AWS_PROFILE`, or `default`) in `AWS_SHARED_CREDENTIALS_FILE` (default `~/.aws/credentials`) and then in `AWS_CONFIG_FILE` (default `~/.aws/config`). `--profile` skips `AWS_ACCESS_KEY_ID`.
+- The region is `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, or the profile's `region`, in that order.
+- The command reaches the proxy through `HTTPS_PROXY` and trusts the CA in `AWS_CA_BUNDLE` (or `NODE_EXTRA_CA_CERTS`, then `SSL_CERT_FILE`). `/etc/credshim/env` sets all of them.
+- The output's `apiVersion` follows `KUBERNETES_EXEC_INFO`, as in `aws eks get-token` (default `client.authentication.k8s.io/v1beta1`).
+
+In a kubeconfig, or in the `exec` block of the Terraform kubernetes, helm, and kubectl providers, run it in place of `aws`:
+
+```yaml
+users:
+- name: my-cluster
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: credshim
+      args: [aws, eks, get-token, --cluster-name, my-cluster, --region, ap-northeast-1]
+      env:
+      - name: AWS_PROFILE
+        value: aws-sso
+```
+
+When the configuration says `command: aws` and you cannot change it, put a wrapper named `aws` earlier on `PATH`. For `eks get-token` it runs `credshim aws eks get-token` with the other arguments (global options such as `--region` and `--profile` included, in any order); for everything else it runs the real `aws`:
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+real_aws=/usr/local/bin/aws
+rest=() eks=0 get_token=0
+for arg in "$@"; do
+  case "$eks:$get_token:$arg" in
+    0:0:eks) eks=1 ;;
+    1:0:get-token) get_token=1 ;;
+    *) rest+=("$arg") ;;
+  esac
+done
+if [ "$get_token" = 1 ]; then
+  exec credshim aws eks get-token "${rest[@]}"
+fi
+exec "$real_aws" "$@"
+```

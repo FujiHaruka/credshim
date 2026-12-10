@@ -24,7 +24,7 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "rt", "net", "io-util", "macros"] }
 tracing.workspace = true
-time = { workspace = true, features = ["macros", "parsing"] }
+time = { workspace = true, features = ["macros", "parsing", "formatting"] }
 zeroize.workspace = true
 
 [dev-dependencies]

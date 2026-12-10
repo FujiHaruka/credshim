@@ -55,6 +55,18 @@ impl AwsCredentials {
             session_token,
         })
     }
+
+    pub(crate) fn signing(&self) -> Credentials {
+        Credentials::new(
+            self.access_key_id.expose_secret(),
+            self.secret_access_key.expose_secret(),
+            self.session_token
+                .as_ref()
+                .map(|token| token.expose_secret().to_string()),
+            None,
+            "credshim",
+        )
+    }
 }
 
 fn is_visible_ascii(value: &str) -> bool {
@@ -169,17 +181,7 @@ pub fn resign(
         settings.percent_encoding_mode = PercentEncodingMode::Single;
         settings.uri_path_normalization_mode = UriPathNormalizationMode::Disabled;
     }
-    let identity = Credentials::new(
-        credentials.access_key_id.expose_secret(),
-        credentials.secret_access_key.expose_secret(),
-        credentials
-            .session_token
-            .as_ref()
-            .map(|token| token.expose_secret().to_string()),
-        None,
-        "credshim",
-    )
-    .into();
+    let identity = credentials.signing().into();
     let params = v4::SigningParams::builder()
         .identity(&identity)
         .region(&plan.auth.scope.region)

@@ -40,6 +40,8 @@ pub enum Reason {
     SsoLoginRequired,
     SsoRefused,
     SsoUnavailable,
+    UnknownDummy,
+    EksClusterNotAllowed,
 }
 
 impl Reason {
@@ -64,6 +66,8 @@ impl Reason {
             Reason::SsoLoginRequired => "sso_login_required",
             Reason::SsoRefused => "sso_refused",
             Reason::SsoUnavailable => "sso_unavailable",
+            Reason::UnknownDummy => "unknown_dummy",
+            Reason::EksClusterNotAllowed => "eks_cluster_not_allowed",
         }
     }
 
@@ -94,6 +98,10 @@ impl Reason {
             Reason::SsoLoginRequired => "the SSO session needs `credshim aws sso login`",
             Reason::SsoRefused => "AWS refused the SSO role credentials",
             Reason::SsoUnavailable => "the SSO role credentials could not be obtained",
+            Reason::UnknownDummy => "the access key ID is not the dummy of any AWS rule",
+            Reason::EksClusterNotAllowed => {
+                "the cluster is not in the rule's eks_clusters (a rule without eks_clusters issues no EKS tokens)"
+            }
         }
     }
 }

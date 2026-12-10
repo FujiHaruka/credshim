@@ -89,11 +89,11 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `deny`
 
-403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由が出る（認証情報を発行する操作など）。
+403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由が出る（認証情報を発行する操作など）。
 
 ### `not_allowed`
 
-403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`）の外。許可するべきものなら、ルールの許可リストに足す。
+403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。許可するべきものなら、ルールの許可リストに足す。
 
 ### `limited`
 

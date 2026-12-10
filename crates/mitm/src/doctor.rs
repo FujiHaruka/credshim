@@ -12,6 +12,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio_rustls::TlsAcceptor;
 
 use crate::ca::CertificateAuthority;
+use crate::live::Live;
 use crate::proxy::ProxyBody;
 use crate::upstream::ALPN_H2;
 
@@ -42,6 +43,7 @@ pub(crate) fn serve_tls(
     on_upgrade: OnUpgrade,
     ca: Arc<CertificateAuthority>,
     handshake_timeout: Duration,
+    live: Live,
 ) {
     tokio::spawn(async move {
         let accept = async {
@@ -64,8 +66,14 @@ pub(crate) fn serve_tls(
             }
         };
         let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2);
-        let service = service_fn(|req: http::Request<hyper::body::Incoming>| async move {
-            Ok::<_, Infallible>(report(true, req.version()))
+        let service = service_fn(move |req: http::Request<hyper::body::Incoming>| {
+            let live = live.clone();
+            async move {
+                if req.uri().path() == crate::eks_token::EKS_TOKEN_PATH {
+                    return Ok::<_, Infallible>(crate::eks_token::respond(req, &live).await);
+                }
+                Ok(report(true, req.version()))
+            }
         });
         let io = TokioIo::new(tls);
         let result = if h2 {
@@ -108,6 +116,8 @@ pub enum ProbeError {
     Http(#[from] hyper::Error),
     #[error("timed out talking to the proxy")]
     Timeout,
+    #[error("the request to the proxy could not be built")]
+    BadRequest,
 }
 
 pub async fn probe(
@@ -116,16 +126,42 @@ pub async fn probe(
     ca_label: &str,
     timeout: Duration,
 ) -> Result<Probe, ProbeError> {
-    tokio::time::timeout(timeout, probe_inner(proxy, ca_pem, ca_label))
-        .await
-        .map_err(|_| ProbeError::Timeout)?
+    let answer = send(proxy, ca_pem, ca_label, "/", &[], timeout).await?;
+    Ok(Probe {
+        protocol: answer.protocol,
+        body: String::from_utf8_lossy(&answer.body).into_owned(),
+    })
 }
 
-async fn probe_inner(
+pub(crate) struct Answer {
+    pub(crate) protocol: &'static str,
+    pub(crate) status: http::StatusCode,
+    pub(crate) body: Bytes,
+}
+
+pub(crate) async fn send(
     proxy: std::net::SocketAddr,
     ca_pem: &str,
     ca_label: &str,
-) -> Result<Probe, ProbeError> {
+    path_and_query: &str,
+    headers: &[(&'static str, &str)],
+    timeout: Duration,
+) -> Result<Answer, ProbeError> {
+    tokio::time::timeout(
+        timeout,
+        send_inner(proxy, ca_pem, ca_label, path_and_query, headers),
+    )
+    .await
+    .map_err(|_| ProbeError::Timeout)?
+}
+
+async fn send_inner(
+    proxy: std::net::SocketAddr,
+    ca_pem: &str,
+    ca_label: &str,
+    path_and_query: &str,
+    headers: &[(&'static str, &str)],
+) -> Result<Answer, ProbeError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut roots = rustls::RootCertStore::empty();
@@ -191,26 +227,31 @@ async fn probe_inner(
     let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2);
     let io = TokioIo::new(tls);
     let request = |uri: &str| {
-        http::Request::get(uri)
-            .header(header::HOST, DOCTOR_HOST)
+        let mut builder = http::Request::get(uri).header(header::HOST, DOCTOR_HOST);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder
             .body(http_body_util::Empty::<Bytes>::new())
-            .expect("static request")
+            .map_err(|_| ProbeError::BadRequest)
     };
     let response = if h2 {
         let (mut sender, connection) =
             hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await?;
         tokio::spawn(connection);
-        let mut req = request(&format!("https://{DOCTOR_HOST}/"));
+        let mut req = request(&format!("https://{DOCTOR_HOST}{path_and_query}"))?;
         req.headers_mut().remove(header::HOST);
         sender.send_request(req).await?
     } else {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
         tokio::spawn(connection);
-        sender.send_request(request("/")).await?
+        sender.send_request(request(path_and_query)?).await?
     };
+    let status = response.status();
     let body = response.into_body().collect().await?.to_bytes();
-    Ok(Probe {
+    Ok(Answer {
         protocol: if h2 { "h2" } else { "http/1.1" },
-        body: String::from_utf8_lossy(&body).into_owned(),
+        status,
+        body,
     })
 }

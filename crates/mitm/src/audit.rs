@@ -18,6 +18,7 @@ pub(crate) enum Outcome {
     Denied(String),
     Blocked,
     Resigned(String),
+    Issued(String),
     NotAllowed(String),
     Limited(String),
     Misdirected,
@@ -34,6 +35,7 @@ impl Outcome {
             Outcome::Exchanged(_) => "oauth",
             Outcome::Denied(_) | Outcome::Blocked => "deny",
             Outcome::Resigned(_) => "resign",
+            Outcome::Issued(_) => "eks_token",
             Outcome::NotAllowed(_) => "not_allowed",
             Outcome::Limited(_) => "limited",
             Outcome::Misdirected => "misdirected",
@@ -49,6 +51,7 @@ impl Outcome {
             Outcome::Exchanged(rule)
             | Outcome::Denied(rule)
             | Outcome::Resigned(rule)
+            | Outcome::Issued(rule)
             | Outcome::NotAllowed(rule)
             | Outcome::Limited(rule)
             | Outcome::Failed(rule) => rule.clone(),
@@ -75,6 +78,7 @@ pub(crate) struct AwsLabels {
     pub service: String,
     pub region: String,
     pub operation: String,
+    pub cluster: String,
     pub reason: &'static str,
 }
 
@@ -85,6 +89,7 @@ impl AwsLabels {
             service: scope.map(|s| s.service.clone()).unwrap_or_default(),
             region: scope.map(|s| s.region.clone()).unwrap_or_default(),
             operation: labels.operation.clone().unwrap_or_default(),
+            cluster: String::new(),
             reason: reason.map_or("", credshim_aws::Reason::name),
         }
     }
@@ -199,7 +204,7 @@ impl Stats {
                     bump(name, |c| &mut c.injected);
                 }
             }
-            Outcome::Resigned(name) => bump(name, |c| &mut c.injected),
+            Outcome::Resigned(name) | Outcome::Issued(name) => bump(name, |c| &mut c.injected),
             Outcome::Exchanged(name) => bump(name, |c| &mut c.exchanged),
             Outcome::Denied(name) => bump(name, |c| &mut c.denied),
             Outcome::NotAllowed(name) => bump(name, |c| &mut c.not_allowed),
@@ -299,6 +304,7 @@ fn write(
             service = %aws.service,
             region = %aws.region,
             operation = %aws.operation,
+            cluster = %aws.cluster,
             reason = aws.reason,
             "request"
         );
