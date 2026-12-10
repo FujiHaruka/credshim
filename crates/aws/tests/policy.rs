@@ -166,8 +166,20 @@ fn recognises_aws_and_always_blocked_hosts() {
             "oidc.cn-north-1.amazonaws.com.cn",
             Some(BlockedHost::SsoOidc),
         ),
+        (
+            "oidc.us-east-1.dualstack.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
+        ("oidc.eks.amazonaws.com", Some(BlockedHost::SsoOidc)),
+        (
+            "oidc.eks.us-east-1.x.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
         ("oidc.eks.ap-northeast-1.amazonaws.com", None),
-        ("oidc-fips.eks.us-east-1.amazonaws.com", None),
+        (
+            "oidc-fips.eks.us-east-1.amazonaws.com",
+            Some(BlockedHost::SsoOidc),
+        ),
         ("oidc.eks.cn-north-1.amazonaws.com.cn", None),
         (
             "portal.sso.ap-northeast-1.amazonaws.com",

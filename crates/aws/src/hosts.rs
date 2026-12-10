@@ -46,11 +46,12 @@ pub fn blocked(host: &str) -> Option<BlockedHost> {
     let rest = AWS_DOMAINS
         .iter()
         .find_map(|domain| host.strip_suffix(&format!(".{domain}")))?;
-    if let Some((first, region)) = rest.split_once('.')
-        && SSO_OIDC_LABELS.contains(&first)
-        && !region.is_empty()
-        && !region.contains('.')
-    {
+    let (first, after) = rest.split_once('.').unwrap_or((rest, ""));
+    let eks_oidc_issuer = first == "oidc"
+        && after
+            .strip_prefix("eks.")
+            .is_some_and(|region| !region.is_empty() && !region.contains('.'));
+    if SSO_OIDC_LABELS.contains(&first) && !eks_oidc_issuer {
         return Some(BlockedHost::SsoOidc);
     }
     if SSO_PORTAL_PREFIXES
