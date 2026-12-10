@@ -17,6 +17,7 @@ fn spec(name: &str, dummy: &str) -> AwsKeySpec {
         services: None,
         regions: None,
         operations: None,
+        eks_clusters: None,
         limits: Default::default(),
     }
 }

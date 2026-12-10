@@ -5,17 +5,19 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{self, HeaderValue};
 use http::{Response, Version};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::service::service_fn;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio_rustls::TlsAcceptor;
 
 use crate::ca::CertificateAuthority;
+use crate::live::Live;
 use crate::proxy::ProxyBody;
 use crate::upstream::ALPN_H2;
 
 pub const DOCTOR_HOST: &str = "credshim.test";
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
 
 pub(crate) fn is_doctor_host(host: &str) -> bool {
     host.eq_ignore_ascii_case(DOCTOR_HOST)
@@ -42,6 +44,7 @@ pub(crate) fn serve_tls(
     on_upgrade: OnUpgrade,
     ca: Arc<CertificateAuthority>,
     handshake_timeout: Duration,
+    live: Live,
 ) {
     tokio::spawn(async move {
         let accept = async {
@@ -64,8 +67,14 @@ pub(crate) fn serve_tls(
             }
         };
         let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2);
-        let service = service_fn(|req: http::Request<hyper::body::Incoming>| async move {
-            Ok::<_, Infallible>(report(true, req.version()))
+        let service = service_fn(move |req: http::Request<hyper::body::Incoming>| {
+            let live = live.clone();
+            async move {
+                if req.uri().path() == crate::eks_token::EKS_TOKEN_PATH {
+                    return Ok::<_, Infallible>(crate::eks_token::respond(req, &live).await);
+                }
+                Ok(report(true, req.version()))
+            }
         });
         let io = TokioIo::new(tls);
         let result = if h2 {
@@ -98,16 +107,20 @@ pub enum ProbeError {
         addr: std::net::SocketAddr,
         source: std::io::Error,
     },
-    #[error("the proxy answered the doctor CONNECT with {0:?}")]
+    #[error("the proxy answered the CONNECT to {DOCTOR_HOST} with {0:?}")]
     Refused(String),
     #[error("{0} holds no PEM certificate")]
     NoCertificate(String),
     #[error("TLS with {DOCTOR_HOST} failed ({0}); the proxy is not signing with this CA")]
     Tls(std::io::Error),
-    #[error("doctor request failed: {0}")]
+    #[error("the request to {DOCTOR_HOST} through the proxy failed: {0}")]
     Http(#[from] hyper::Error),
     #[error("timed out talking to the proxy")]
     Timeout,
+    #[error("the request to the proxy could not be built")]
+    BadRequest,
+    #[error("the proxy's answer is larger than {MAX_ANSWER_BYTES} bytes")]
+    TooLarge,
 }
 
 pub async fn probe(
@@ -116,16 +129,42 @@ pub async fn probe(
     ca_label: &str,
     timeout: Duration,
 ) -> Result<Probe, ProbeError> {
-    tokio::time::timeout(timeout, probe_inner(proxy, ca_pem, ca_label))
-        .await
-        .map_err(|_| ProbeError::Timeout)?
+    let answer = send(proxy, ca_pem, ca_label, "/", &[], timeout).await?;
+    Ok(Probe {
+        protocol: answer.protocol,
+        body: String::from_utf8_lossy(&answer.body).into_owned(),
+    })
 }
 
-async fn probe_inner(
+pub(crate) struct Answer {
+    pub(crate) protocol: &'static str,
+    pub(crate) status: http::StatusCode,
+    pub(crate) body: Bytes,
+}
+
+pub(crate) async fn send(
     proxy: std::net::SocketAddr,
     ca_pem: &str,
     ca_label: &str,
-) -> Result<Probe, ProbeError> {
+    path_and_query: &str,
+    headers: &[(&'static str, &str)],
+    timeout: Duration,
+) -> Result<Answer, ProbeError> {
+    tokio::time::timeout(
+        timeout,
+        send_inner(proxy, ca_pem, ca_label, path_and_query, headers),
+    )
+    .await
+    .map_err(|_| ProbeError::Timeout)?
+}
+
+async fn send_inner(
+    proxy: std::net::SocketAddr,
+    ca_pem: &str,
+    ca_label: &str,
+    path_and_query: &str,
+    headers: &[(&'static str, &str)],
+) -> Result<Answer, ProbeError> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut roots = rustls::RootCertStore::empty();
@@ -191,26 +230,38 @@ async fn probe_inner(
     let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2);
     let io = TokioIo::new(tls);
     let request = |uri: &str| {
-        http::Request::get(uri)
-            .header(header::HOST, DOCTOR_HOST)
+        let mut builder = http::Request::get(uri).header(header::HOST, DOCTOR_HOST);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder
             .body(http_body_util::Empty::<Bytes>::new())
-            .expect("static request")
+            .map_err(|_| ProbeError::BadRequest)
     };
     let response = if h2 {
         let (mut sender, connection) =
             hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await?;
         tokio::spawn(connection);
-        let mut req = request(&format!("https://{DOCTOR_HOST}/"));
+        let mut req = request(&format!("https://{DOCTOR_HOST}{path_and_query}"))?;
         req.headers_mut().remove(header::HOST);
         sender.send_request(req).await?
     } else {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
         tokio::spawn(connection);
-        sender.send_request(request("/")).await?
+        sender.send_request(request(path_and_query)?).await?
     };
-    let body = response.into_body().collect().await?.to_bytes();
-    Ok(Probe {
+    let status = response.status();
+    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
+        .collect()
+        .await
+        .map_err(|err| match err.downcast::<hyper::Error>() {
+            Ok(err) => ProbeError::Http(*err),
+            Err(_) => ProbeError::TooLarge,
+        })?
+        .to_bytes();
+    Ok(Answer {
         protocol: if h2 { "h2" } else { "http/1.1" },
-        body: String::from_utf8_lossy(&body).into_owned(),
+        status,
+        body,
     })
 }

@@ -81,14 +81,17 @@ fn render(line: &str) -> String {
         serde_json::Value::Null => String::new(),
         other => printable(&other.to_string()),
     };
-    let time = entry["timestamp"].as_str().unwrap_or("-");
-    if text("ingress") == "ssh_agent" {
-        let reason = text("reason");
-        let reason = if reason.is_empty() {
+    let labelled = |name: &str, before: &str, after: &str| {
+        let value = text(name);
+        if value.is_empty() {
             String::new()
         } else {
-            format!(" ({reason})")
-        };
+            format!("{before}{value}{after}")
+        }
+    };
+    let time = entry["timestamp"].as_str().unwrap_or("-");
+    if text("ingress") == "ssh_agent" {
+        let reason = labelled("reason", " (", ")");
         return format!(
             "{time} {decision:<11} ssh {user}@{host_key} [{rules}]{reason} via ssh_agent",
             decision = text("decision"),
@@ -97,12 +100,7 @@ fn render(line: &str) -> String {
             rules = text("rules"),
         );
     }
-    let rules = text("rules");
-    let rules = if rules.is_empty() {
-        String::new()
-    } else {
-        format!(" [{rules}]")
-    };
+    let rules = labelled("rules", " [", "]");
     let service = text("service");
     let operation = text("operation");
     let aws = match (service.is_empty(), operation.is_empty()) {
@@ -112,20 +110,11 @@ fn render(line: &str) -> String {
             region = text("region")
         ),
     };
-    let reason = text("reason");
-    let reason = if reason.is_empty() {
-        String::new()
-    } else {
-        format!(" ({reason})")
-    };
-    let id = text("id");
-    let id = if id.is_empty() {
-        String::new()
-    } else {
-        format!(" id={id}")
-    };
+    let cluster = labelled("cluster", " eks:", "");
+    let reason = labelled("reason", " (", ")");
+    let id = labelled("id", " id=", "");
     format!(
-        "{time} {decision:<11} {status} {method} {scheme}://{host}:{port}{path}{rules}{aws}{reason} via {ingress}{id}",
+        "{time} {decision:<11} {status} {method} {scheme}://{host}:{port}{path}{rules}{aws}{cluster}{reason} via {ingress}{id}",
         decision = text("decision"),
         status = text("status"),
         method = text("method"),
@@ -187,6 +176,34 @@ mod tests {
         assert_eq!(
             render(&line),
             "t deny        403 POST https://sts.ap-northeast-1.amazonaws.com:443/ [aws-dev] aws:sts/ap-northeast-1:AssumeRole (credential_operation) via connect"
+        );
+    }
+
+    #[test]
+    fn eks_tokens_show_the_cluster() {
+        let line = serde_json::json!({
+            "timestamp": "t",
+            "fields": {
+                "ingress": "eks_token",
+                "decision": "eks_token",
+                "status": 200,
+                "method": "GET",
+                "scheme": "https",
+                "host": "credshim.test",
+                "port": 443,
+                "path": "/aws/eks/token",
+                "rules": "ctx-prd",
+                "service": "sts",
+                "region": "ap-northeast-1",
+                "operation": "GetCallerIdentity",
+                "cluster": "ctx-eks-cluster",
+                "reason": "",
+            }
+        })
+        .to_string();
+        assert_eq!(
+            render(&line),
+            "t eks_token   200 GET https://credshim.test:443/aws/eks/token [ctx-prd] aws:sts/ap-northeast-1:GetCallerIdentity eks:ctx-eks-cluster via eks_token"
         );
     }
 }

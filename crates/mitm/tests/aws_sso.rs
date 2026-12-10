@@ -78,6 +78,7 @@ impl Fixture {
                 services: None,
                 regions: None,
                 operations: None,
+                eks_clusters: None,
                 limits: Default::default(),
             }],
             &sessions,

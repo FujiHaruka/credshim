@@ -102,6 +102,7 @@ pub fn destinations(config: &Config) -> String {
             key.operations.as_deref(),
             &key.limits,
         );
+        eks_tokens(&mut out, key.eks_clusters.as_deref());
     }
     for session in &config.aws_sso_sessions {
         let _ = writeln!(
@@ -127,6 +128,7 @@ pub fn destinations(config: &Config) -> String {
             role.operations.as_deref(),
             &role.limits,
         );
+        eks_tokens(&mut out, role.eks_clusters.as_deref());
     }
     for key in &config.ssh_keys {
         let _ = writeln!(
@@ -220,6 +222,17 @@ fn limits(limits: &Limits) -> String {
     } else {
         set.join(", ")
     }
+}
+
+fn eks_tokens(out: &mut String, clusters: Option<&[String]>) {
+    let Some(clusters) = clusters else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "      EKS tokens for clusters {} -> the client  !! the token works without the proxy for up to 15 minutes: confirm the rule needs it",
+        clusters.join(", ")
+    );
 }
 
 fn aws_scope(

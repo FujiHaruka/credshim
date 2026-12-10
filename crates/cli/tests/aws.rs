@@ -273,3 +273,82 @@ async fn aws_sso_config(home: &Path) -> String {
     let preset = output(home, &["preset", "aws-sso"]).await;
     write_config(home, &String::from_utf8(preset.stdout).unwrap())
 }
+
+async fn eks_get_token(
+    home: &Path,
+    proxy: &str,
+    dummy: &str,
+    cluster: &str,
+) -> std::process::Output {
+    common::credshim(home)
+        .args([
+            "aws",
+            "eks",
+            "get-token",
+            "--cluster-name",
+            cluster,
+            "--output",
+            "json",
+        ])
+        .env("HTTPS_PROXY", format!("http://{proxy}"))
+        .env(
+            "AWS_CA_BUNDLE",
+            home.join("ca").join(credshim_mitm::ca::CERT_FILE),
+        )
+        .env("AWS_ACCESS_KEY_ID", dummy)
+        .env("AWS_REGION", "ap-northeast-1")
+        .env(
+            "KUBERNETES_EXEC_INFO",
+            r#"{"kind":"ExecCredential","apiVersion":"client.authentication.k8s.io/v1","spec":{"interactive":false}}"#,
+        )
+        .env_remove("AWS_PROFILE")
+        .env_remove("NODE_EXTRA_CA_CERTS")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn aws_eks_get_token_prints_an_exec_credential_only_for_a_listed_cluster() {
+    let home = tempfile::tempdir().unwrap();
+    ca_init(home.path()).await;
+    let preset = aws_preset(home.path()).await;
+    let dummy = dummy_of(&preset);
+    let config = write_config(
+        home.path(),
+        &format!("{preset}eks_clusters = [\"ctx-eks-cluster\"]\n"),
+    );
+    let real_akid = format!("AKIA{}", fake_secret("id"));
+    let real_secret = fake_secret("aws");
+    store_secret(home.path(), "aws-access-key-id", &real_akid);
+    store_secret(home.path(), "aws-secret-access-key", &real_secret);
+    let proxy = spawn_run(
+        home.path(),
+        &["--listen", "127.0.0.1:0", "--config", &config],
+    )
+    .await;
+    let issued = eks_get_token(home.path(), &proxy.addr, &dummy, "ctx-eks-cluster").await;
+    assert!(issued.status.success(), "{}", stderr(&issued));
+    let credential: serde_json::Value = serde_json::from_slice(&issued.stdout).unwrap();
+    assert_eq!(credential["kind"], "ExecCredential");
+    assert_eq!(credential["apiVersion"], "client.authentication.k8s.io/v1");
+    let token = credential["status"]["token"].as_str().unwrap();
+    assert!(token.starts_with("k8s-aws-v1."), "{token}");
+
+    let refused = eks_get_token(home.path(), &proxy.addr, &dummy, "other-cluster").await;
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    let message = stderr(&refused);
+    assert!(message.contains("eks_clusters"), "{message}");
+    assert!(
+        message.contains("docs: credshim docs aws#amazon-eks"),
+        "{message}"
+    );
+
+    let logged = proxy.wait_for_stderr("eks_token").await;
+    assert!(logged.contains("ctx-eks-cluster"), "{logged}");
+    for secret in [token, real_akid.as_str(), real_secret.as_str()] {
+        assert!(!logged.contains(secret), "a secret reached the proxy log");
+    }
+}

@@ -685,23 +685,7 @@ impl Session {
                     Ok(credentials) => credentials,
                     Err(err) => {
                         tracing::warn!(%rule, host = %target.host, error = %err, "no usable AWS credentials for the request");
-                        let (reason, code, outcome) = match &err {
-                            CredentialError::LoginRequired(_) => (
-                                Reason::SsoLoginRequired,
-                                StatusCode::FORBIDDEN,
-                                Outcome::Denied(rule),
-                            ),
-                            CredentialError::Refused { .. } => (
-                                Reason::SsoRefused,
-                                StatusCode::FORBIDDEN,
-                                Outcome::Denied(rule),
-                            ),
-                            _ => (
-                                Reason::SsoUnavailable,
-                                StatusCode::BAD_GATEWAY,
-                                Outcome::Failed(rule),
-                            ),
-                        };
+                        let (reason, code, outcome) = credential_failure(&err, rule);
                         let response = refuse_as_aws(
                             parts,
                             Some(plan.auth.scope.service.as_str()),
@@ -1066,6 +1050,29 @@ fn unscrubbable(target: &VerifiedTarget) -> Response<ProxyBody> {
             target.authority()
         ),
     )
+}
+
+pub(crate) fn credential_failure(
+    err: &CredentialError,
+    rule: String,
+) -> (Reason, StatusCode, Outcome) {
+    match err {
+        CredentialError::LoginRequired(_) => (
+            Reason::SsoLoginRequired,
+            StatusCode::FORBIDDEN,
+            Outcome::Denied(rule),
+        ),
+        CredentialError::Refused { .. } => (
+            Reason::SsoRefused,
+            StatusCode::FORBIDDEN,
+            Outcome::Denied(rule),
+        ),
+        _ => (
+            Reason::SsoUnavailable,
+            StatusCode::BAD_GATEWAY,
+            Outcome::Failed(rule),
+        ),
+    }
 }
 
 fn refusal_code(reason: Reason) -> &'static str {

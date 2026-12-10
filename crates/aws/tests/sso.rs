@@ -23,6 +23,7 @@ fn role(name: &str, dummy: &str) -> AwsSsoRoleSpec {
         services: None,
         regions: None,
         operations: None,
+        eks_clusters: None,
         limits: Default::default(),
     }
 }
@@ -127,6 +128,7 @@ fn static_keys_and_sso_roles_share_one_namespace_and_never_overlap() {
         services: None,
         regions: None,
         operations: None,
+        eks_clusters: None,
         limits: Default::default(),
     };
     assert_eq!(

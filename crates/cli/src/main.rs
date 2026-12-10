@@ -3,6 +3,7 @@ mod config;
 mod docs;
 mod doctor;
 mod draft;
+mod eks;
 mod env;
 mod handoff;
 mod harden;
@@ -196,7 +197,7 @@ enum Command {
         #[command(subcommand)]
         command: SshCommand,
     },
-    #[command(about = "Log in to AWS IAM Identity Center")]
+    #[command(about = "Log in to AWS IAM Identity Center, or get an EKS cluster token")]
     Aws {
         #[command(subcommand)]
         command: AwsCommand,
@@ -225,6 +226,45 @@ enum AwsCommand {
     Sso {
         #[command(subcommand)]
         command: SsoCommand,
+    },
+    #[command(about = "Get Amazon EKS cluster tokens from the proxy")]
+    Eks {
+        #[command(subcommand)]
+        command: EksCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum EksCommand {
+    #[command(
+        about = "Print an ExecCredential with a cluster token, like `aws eks get-token` (for kubectl and Terraform)"
+    )]
+    GetToken {
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "EKS cluster name; the AWS rule must list it in eks_clusters"
+        )]
+        cluster_name: String,
+        #[arg(
+            long,
+            value_name = "REGION",
+            help = "Region of the cluster (default: AWS_REGION, AWS_DEFAULT_REGION, or the profile's region)"
+        )]
+        region: Option<String>,
+        #[arg(
+            long,
+            value_name = "PROFILE",
+            help = "AWS profile whose dummy access key picks the rule (default: AWS_ACCESS_KEY_ID, then AWS_PROFILE)"
+        )]
+        profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "FORMAT",
+            value_parser = ["json"],
+            help = "Output format; only json, accepted for kubeconfigs written by `aws eks update-kubeconfig`"
+        )]
+        output: Option<String>,
     },
 }
 
@@ -354,6 +394,7 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("ssh", "ssh#configuration"),
     ("aws", "aws"),
     ("aws sso", "aws#aws-iam-identity-center-sso"),
+    ("aws eks", eks::TOPIC),
 ];
 
 fn command_topic(path: &str) -> &'static str {
@@ -576,6 +617,25 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
         } => {
             init_logging(None)?;
             aws_sso_logout(config.as_deref(), &session).await
+        }
+        Command::Aws {
+            command:
+                AwsCommand::Eks {
+                    command:
+                        EksCommand::GetToken {
+                            cluster_name,
+                            region,
+                            profile,
+                            output: _,
+                        },
+                },
+        } => {
+            eks::get_token(&eks::GetToken {
+                cluster_name: &cluster_name,
+                region: region.as_deref(),
+                profile: profile.as_deref(),
+            })
+            .await
         }
     }
 }

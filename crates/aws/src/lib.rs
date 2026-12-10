@@ -1,5 +1,6 @@
 pub mod auth;
 mod credential_operations;
+pub mod eks;
 pub mod hosts;
 pub mod operation;
 pub mod policy;
@@ -100,6 +101,10 @@ impl Aws {
 
     pub fn max_body(&self) -> usize {
         self.max_body
+    }
+
+    pub fn rule_with_dummy(&self, dummy: &str) -> Option<&AwsRule> {
+        self.rules.iter().find(|rule| rule.dummy() == dummy)
     }
 
     pub fn first_dummy_in(&self, parts: &Parts) -> Option<&str> {

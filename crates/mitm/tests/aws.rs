@@ -103,6 +103,7 @@ impl Fixture {
             ]),
             regions: None,
             operations: None,
+            eks_clusters: None,
             limits: Default::default(),
         };
         tweak(&mut spec);

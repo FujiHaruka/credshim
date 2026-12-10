@@ -206,6 +206,24 @@ async fn an_aws_key_that_reaches_api_gateway_is_marked() {
 }
 
 #[tokio::test]
+async fn an_aws_rule_that_issues_eks_tokens_is_marked() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_sso_session]]\nname = \"sso\"\nstart_url = \"https://example.awsapps.com/start\"\nregion = \"us-east-1\"\n\n[[aws_sso_role]]\nname = \"ctx-prd\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"AWSAdministratorAccess\"\neks_clusters = [\"ctx-eks-cluster\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("      EKS tokens for clusters ctx-eks-cluster -> the client  !! the token works without the proxy for up to 15 minutes: confirm the rule needs it\n"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
 async fn control_characters_in_a_draft_cannot_redraw_the_destinations() {
     let home = tempfile::tempdir().unwrap();
     for (contents, reason) in [
