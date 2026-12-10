@@ -182,10 +182,10 @@ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
         if current.as_deref() != Some(section) {
             continue;
         }
-        if let Some((name, value)) = line.split_once('=')
-            && name.trim() == key
+        if let Some(at) = line.find(['=', ':'])
+            && line[..at].trim() == key
         {
-            return Some(value.trim().to_string());
+            return Some(line[at + 1..].trim().to_string());
         }
     }
     None
@@ -237,6 +237,29 @@ mod tests {
             credentials: None,
             config: Some("[profile default]\nregion = eu-west-1\n".into()),
         };
+        assert_eq!(
+            files.value("default", "region").as_deref(),
+            Some("eu-west-1")
+        );
+    }
+
+    #[test]
+    fn a_colon_separates_keys_from_values_as_in_the_aws_cli() {
+        let files = AwsFiles {
+            credentials: Some("[default]\naws_access_key_id: CREDSHIMAWSCOLON\n".into()),
+            config: Some(
+                "[default]\nrole_arn = arn:aws:iam::123456789012:role/x\nregion: eu-west-1\n"
+                    .into(),
+            ),
+        };
+        assert_eq!(
+            files.value("default", "aws_access_key_id").as_deref(),
+            Some("CREDSHIMAWSCOLON")
+        );
+        assert_eq!(
+            files.value("default", "role_arn").as_deref(),
+            Some("arn:aws:iam::123456789012:role/x")
+        );
         assert_eq!(
             files.value("default", "region").as_deref(),
             Some("eu-west-1")

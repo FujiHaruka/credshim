@@ -111,7 +111,7 @@ role_name = "Developer"
 eks_clusters = ["my-cluster"]        # names of the clusters this rule may get tokens for
 ```
 
-- The token works against the cluster without the proxy until it expires. The cluster accepts it for about 15 minutes, and the output says it expires in 14, as `aws eks get-token` does. It holds the real access key ID and, for an SSO role, the real session token, but not the secret access key. Its signature is good only for `sts:GetCallerIdentity` with that cluster name. See the [threat model](threat-model.md#aws-credentials).
+- The token works against the cluster without the proxy until it expires. The cluster accepts it for about 15 minutes, and the output says it expires in 14, as `aws eks get-token` does. It holds the real access key ID and, for an SSO role, the real session token, but not the secret access key. Its signature is good only for `sts:GetCallerIdentity` with that cluster name, so a cluster with the same name in another account or region also accepts it when the IAM identity has access there; give clusters distinct names, or limit the identity on the cluster side. See the [threat model](threat-model.md#aws-credentials).
 - The proxy checks the request as a `sts:GetCallerIdentity` call in the cluster's region: `services`, `regions`, `operations`, and `limits` apply. With an `operations` list, add `sts:GetCallerIdentity` to it. A cluster that is not in `eks_clusters` gets 403 (`not_allowed`).
 - Every token is in the audit log with the decision `eks_token`, the rule, the cluster, and the region. The token itself is not logged.
 - `credshim config check` marks the rules that list clusters with `!!`.
@@ -144,19 +144,21 @@ users:
         value: aws-sso
 ```
 
-When the configuration says `command: aws` and you cannot change it, put a wrapper named `aws` earlier on `PATH`. For `eks get-token` it runs `credshim aws eks get-token` with the other arguments (global options such as `--region` and `--profile` included, in any order); for everything else it runs the real `aws`:
+When the configuration says `command: aws` and you cannot change it, put a wrapper named `aws` earlier on `PATH`. For `eks get-token` (the two words next to each other) it runs `credshim aws eks get-token` with the other arguments (global options such as `--region` and `--profile` included, in any order); for everything else it runs the real `aws`:
 
 ```sh
 #!/usr/bin/env bash
 set -euo pipefail
 real_aws=/usr/local/bin/aws
-rest=() eks=0 get_token=0
+rest=() prev= get_token=0
 for arg in "$@"; do
-  case "$eks:$get_token:$arg" in
-    0:0:eks) eks=1 ;;
-    1:0:get-token) get_token=1 ;;
-    *) rest+=("$arg") ;;
-  esac
+  if [ "$get_token:$prev:$arg" = 0:eks:get-token ]; then
+    get_token=1
+    unset "rest[$((${#rest[@]} - 1))]"
+  else
+    rest+=("$arg")
+  fi
+  prev=$arg
 done
 if [ "$get_token" = 1 ]; then
   exec credshim aws eks get-token "${rest[@]}"

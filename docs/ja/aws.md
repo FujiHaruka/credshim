@@ -111,7 +111,7 @@ role_name = "Developer"
 eks_clusters = ["my-cluster"]        # このルールでトークンを発行してよいクラスタの名前
 ```
 
-- トークンは期限まで、プロキシを通さなくてもクラスタに使える。クラスタが受け付けるのは約15分で、出力の期限は `aws eks get-token` と同じく14分後。中身は本物のアクセスキー ID と、SSO のロールなら本物のセッショントークンで、シークレットアクセスキーは含まない。署名が有効なのは、そのクラスタ名での `sts:GetCallerIdentity` だけ。[脅威モデル](threat-model.md#aws-認証情報) を参照。
+- トークンは期限まで、プロキシを通さなくてもクラスタに使える。クラスタが受け付けるのは約15分で、出力の期限は `aws eks get-token` と同じく14分後。中身は本物のアクセスキー ID と、SSO のロールなら本物のセッショントークンで、シークレットアクセスキーは含まない。署名が有効なのは、そのクラスタ名での `sts:GetCallerIdentity` だけなので、別のアカウントやリージョンにある同じ名前のクラスタも、その IAM のアイデンティティが使えるなら受け付ける。クラスタの名前を分けるか、クラスタ側でアイデンティティの権限を絞る。[脅威モデル](threat-model.md#aws-認証情報) を参照。
 - プロキシは要求を、クラスタのリージョンでの `sts:GetCallerIdentity` の呼び出しとして確かめる。`services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:GetCallerIdentity` を足す。`eks_clusters` に無いクラスタは 403（`not_allowed`）。
 - 発行したトークンはすべて、判定 `eks_token`、ルール、クラスタ、リージョンとともに監査ログに残る。トークン自体はログに出さない。
 - `credshim config check` は、クラスタを書いたルールに `!!` を付ける。
@@ -144,19 +144,21 @@ users:
         value: aws-sso
 ```
 
-設定が `command: aws` で変えられないときは、`PATH` の前のほうに `aws` という名前のラッパーを置く。`eks get-token` のときは残りの引数（`--region`・`--profile` などのグローバルオプションも含め、順番は問わない）で `credshim aws eks get-token` を実行し、それ以外は本物の `aws` を実行する。
+設定が `command: aws` で変えられないときは、`PATH` の前のほうに `aws` という名前のラッパーを置く。`eks get-token`（2語が隣り合うもの）のときは残りの引数（`--region`・`--profile` などのグローバルオプションも含め、順番は問わない）で `credshim aws eks get-token` を実行し、それ以外は本物の `aws` を実行する。
 
 ```sh
 #!/usr/bin/env bash
 set -euo pipefail
 real_aws=/usr/local/bin/aws
-rest=() eks=0 get_token=0
+rest=() prev= get_token=0
 for arg in "$@"; do
-  case "$eks:$get_token:$arg" in
-    0:0:eks) eks=1 ;;
-    1:0:get-token) get_token=1 ;;
-    *) rest+=("$arg") ;;
-  esac
+  if [ "$get_token:$prev:$arg" = 0:eks:get-token ]; then
+    get_token=1
+    unset "rest[$((${#rest[@]} - 1))]"
+  else
+    rest+=("$arg")
+  fi
+  prev=$arg
 done
 if [ "$get_token" = 1 ]; then
   exec credshim aws eks get-token "${rest[@]}"

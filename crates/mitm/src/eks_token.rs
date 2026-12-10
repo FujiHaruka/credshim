@@ -64,7 +64,11 @@ impl TokenRequest {
         let api_version = match value(API_VERSION) {
             None => ApiVersion::default(),
             Some(version) => ApiVersion::parse(version).ok_or_else(|| {
-                format!("api_version {version:?} is not a client.authentication.k8s.io version")
+                let accepted: Vec<&str> = ApiVersion::ALL
+                    .into_iter()
+                    .map(ApiVersion::as_str)
+                    .collect();
+                format!("api_version must be one of {}", accepted.join(", "))
             })?,
         };
         Ok(Self {
