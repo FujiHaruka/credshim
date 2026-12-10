@@ -89,10 +89,11 @@ impl Intercept {
     pub(crate) fn covers(&self, host: &str) -> bool {
         let host = host.to_ascii_lowercase();
         self.hosts.contains(&host)
-            || self
-                .domains
-                .iter()
-                .any(|domain| host.len() > domain.len() && host.ends_with(domain.as_str()))
+            || (!credshim_aws::is_passthrough_host(&host)
+                && self
+                    .domains
+                    .iter()
+                    .any(|domain| host.len() > domain.len() && host.ends_with(domain.as_str())))
     }
 }
 

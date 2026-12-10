@@ -10,7 +10,8 @@
 
 - 認証情報を発行する操作（`sts:AssumeRole`・`GetSessionToken`、`iam:CreateAccessKey`、`s3:CreateSession` など37操作）は、ルールによらず拒否する。本物の認証情報が応答で返ってしまうため。
 - SSO OIDC、SSO ポータル、`aws login` の signin のホストへの接続は、AWS の設定が無くても常に拒否する。そのため `aws sso login`（代わりに `credshim aws sso login` を使う）は動かない。
-- AssumeRole するプロファイル、`aws s3 presign` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
+- AssumeRole するプロファイル、`aws s3 presign`・`aws eks get-token` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
+- EKS クラスタの API エンドポイントと EKS の OIDC 発行元は手を加えずに通すので、Terraform や `kubectl` はクラスタ自身の証明書でつながる。ただし `aws eks get-token` で得るクラスタ用のトークンはクライアント側で署名するため、クラスタは 401（未認証）を返す。
 
 ## 静的アクセスキー
 

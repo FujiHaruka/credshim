@@ -109,7 +109,7 @@ If the host has a rule but the app gets a TLS certificate error and no `credshim
 
 ### `upstream`
 
-502. The proxy could not connect to the upstream or the request to it failed (name resolution failed, the connection was refused, timeout, or the upstream's certificate could not be verified). The first line has the error. In the audit log, a CONNECT to a host with no rule appears as `tunnel`.
+502. The proxy could not connect to the upstream or the request to it failed (name resolution failed, the connection was refused, timeout, or the upstream's certificate could not be verified). The first line has the error. In the audit log, a CONNECT to a host with no rule, or to an EKS cluster API endpoint or the EKS OIDC issuer, appears as `tunnel`.
 
 ### `rejected`
 

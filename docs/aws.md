@@ -10,7 +10,8 @@ The commands on this page are for the recommended setup. `$user`, `$bin`, and `c
 
 - Operations that issue credentials (37 operations, such as `sts:AssumeRole`, `GetSessionToken`, `iam:CreateAccessKey`, and `s3:CreateSession`) are denied regardless of the rules, because the response would contain real credentials.
 - Connections to the SSO OIDC, SSO portal, and `aws login` signin hosts are always denied, even with no AWS configuration. So `aws sso login` does not work (use `credshim aws sso login` instead).
-- Profiles that use AssumeRole, client-side signing such as `aws s3 presign`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
+- Profiles that use AssumeRole, client-side signing such as `aws s3 presign` and `aws eks get-token`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
+- EKS cluster API endpoints and the EKS OIDC issuer are passed through untouched, so Terraform and `kubectl` reach them with the cluster's own certificate. But the cluster token from `aws eks get-token` is signed on the client side, so the cluster answers 401 (unauthorized).
 
 ## Static access keys
 

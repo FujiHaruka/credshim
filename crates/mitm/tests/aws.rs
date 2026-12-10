@@ -9,7 +9,7 @@ use credshim_core::{InjectSpec, Injector, RuleSet, RuleSpec, Secrets};
 use credshim_mitm::{CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream};
 use credshim_testkit::aws::{UNSIGNED_PAYLOAD, client_sign};
 use credshim_testkit::{
-    AwsKeys, ClientPayload, MockAws, MockUpstream, TestCa, capture_logs, fake_secret,
+    AwsKeys, ClientPayload, LeafCert, MockAws, MockUpstream, TestCa, capture_logs, fake_secret,
     install_crypto_provider, pattern,
 };
 use futures_util::StreamExt;
@@ -27,8 +27,11 @@ const BUCKET: &str = "credshim-bucket";
 const S3: &str = "credshim-bucket.s3.ap-northeast-1.amazonaws.com";
 const IAM: &str = "iam.amazonaws.com";
 const COGNITO: &str = "cognito-identity.ap-northeast-1.amazonaws.com";
+const EKS: &str = "eks.ap-northeast-1.amazonaws.com";
+const EKS_CLUSTER: &str = "a95fbc8b5e2c1d3f4a5b6c7d8e9f0a1b.gr7.ap-northeast-1.eks.amazonaws.com";
+const EKS_OIDC: &str = "oidc.eks.ap-northeast-1.amazonaws.com";
 const OPENAI: &str = "api.openai.com";
-const AWS_HOSTS: [&str; 6] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO];
+const AWS_HOSTS: [&str; 7] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO, EKS];
 
 const DUMMY: &str = "CREDSHIMDUMMYAWSACCESSKEY0001";
 const OPENAI_DUMMY: &str = "sk-credshim-openai-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -39,6 +42,9 @@ struct Fixture {
     dev_ca: Arc<CertificateAuthority>,
     mock: MockAws,
     other: MockUpstream,
+    cluster_ca: TestCa,
+    cluster_leaf: LeafCert,
+    _cluster: MockUpstream,
     real: AwsKeys,
     dummy: AwsKeys,
     _dir: tempfile::TempDir,
@@ -64,6 +70,9 @@ impl Fixture {
         let other = MockUpstream::https(upstream_ca.issue(&[OPENAI]))
             .start()
             .await;
+        let cluster_ca = TestCa::with_name("kubernetes");
+        let cluster_leaf = cluster_ca.issue(&[EKS_CLUSTER, EKS_OIDC]);
+        let cluster = MockUpstream::https(cluster_leaf.clone()).start().await;
         let dir = tempfile::tempdir().unwrap();
         let dev_ca = Arc::new(CertificateAuthority::init(dir.path()).unwrap());
         let mut overrides: std::collections::HashMap<String, std::net::SocketAddr> = AWS_HOSTS
@@ -71,6 +80,8 @@ impl Fixture {
             .map(|host| (host.to_string(), mock.addr()))
             .collect();
         overrides.insert(OPENAI.to_string(), other.addr());
+        overrides.insert(EKS_CLUSTER.to_string(), cluster.addr());
+        overrides.insert(EKS_OIDC.to_string(), cluster.addr());
         let upstream = Upstream::with_testing_hooks(TestingHooks {
             extra_trust_anchors: vec![upstream_ca.cert_der()],
             resolve_overrides: overrides,
@@ -144,6 +155,9 @@ impl Fixture {
             dev_ca,
             mock,
             other,
+            cluster_ca,
+            cluster_leaf,
+            _cluster: cluster,
             real,
             dummy,
             _dir: dir,
@@ -714,6 +728,31 @@ async fn aws_hosts_without_a_dummy_pass_through_untouched() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let requests = f.mock.requests();
     assert_eq!(requests[0].headers["authorization"], sent);
+}
+
+#[tokio::test]
+async fn eks_cluster_and_oidc_issuer_hosts_are_tunnelled_not_intercepted() {
+    let f = Fixture::new().await;
+
+    for host in [EKS_CLUSTER, EKS_OIDC] {
+        let (tcp, head) = connect(f.proxy.local_addr(), &format!("{host}:443")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{host}: {head}");
+        let tls = tls_over(tcp, f.cluster_ca.root_store(), host, true)
+            .await
+            .unwrap_or_else(|err| panic!("{host} was not tunnelled: {err}"));
+        assert_eq!(
+            tls.get_ref().1.peer_certificates().unwrap()[0],
+            f.cluster_leaf.cert_der
+        );
+    }
+
+    for host in [EKS, STS] {
+        let (tcp, head) = connect(f.proxy.local_addr(), &format!("{host}:443")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        tls_over(tcp, f.roots(), host, true)
+            .await
+            .unwrap_or_else(|err| panic!("{host} was not served a dev CA leaf: {err}"));
+    }
 }
 
 #[tokio::test]
