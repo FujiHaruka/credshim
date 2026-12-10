@@ -45,13 +45,9 @@ pub fn blocked(host: &str) -> Option<BlockedHost> {
     }
     let rest = AWS_DOMAINS
         .iter()
-        .find_map(|domain| host.strip_suffix(&format!(".{domain}")))?;
-    let (first, after) = rest.split_once('.').unwrap_or((rest, ""));
-    let eks_oidc_issuer = first == "oidc"
-        && after
-            .strip_prefix("eks.")
-            .is_some_and(|region| !region.is_empty() && !region.contains('.'));
-    if SSO_OIDC_LABELS.contains(&first) && !eks_oidc_issuer {
+        .find_map(|domain| host.strip_suffix(domain)?.strip_suffix('.'))?;
+    let first = rest.split('.').next().unwrap_or_default();
+    if SSO_OIDC_LABELS.contains(&first) && !is_eks_oidc_issuer(rest) {
         return Some(BlockedHost::SsoOidc);
     }
     if SSO_PORTAL_PREFIXES
@@ -68,8 +64,16 @@ pub fn is_passthrough_host(host: &str) -> bool {
     let Some(rest) = host.strip_suffix(&format!(".{AWS_DOMAIN}")) else {
         return false;
     };
+    is_eks_oidc_issuer(rest) || is_eks_cluster_endpoint(rest)
+}
+
+fn is_eks_oidc_issuer(rest: &str) -> bool {
+    rest.strip_prefix("oidc.eks.")
+        .is_some_and(|region| !region.is_empty() && !region.contains('.'))
+}
+
+fn is_eks_cluster_endpoint(rest: &str) -> bool {
     match rest.split('.').collect::<Vec<_>>().as_slice() {
-        ["oidc", "eks", region] => !region.is_empty(),
         [id, shard, region, "eks"] => {
             id.len() == EKS_CLUSTER_ID_LEN
                 && id.bytes().all(|b| b.is_ascii_hexdigit())
