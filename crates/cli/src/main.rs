@@ -927,11 +927,13 @@ fn check(config_path: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
+type ScrubSources = Vec<Arc<dyn ScrubSource>>;
+
 fn load_aws(
     config: &config::Config,
     store: &Arc<dyn SecretStore>,
     upstream: &Upstream,
-) -> anyhow::Result<Option<(Aws, Vec<Arc<dyn ScrubSource>>)>> {
+) -> anyhow::Result<Option<(Aws, ScrubSources)>> {
     if !config.has_aws() {
         return Ok(None);
     }
@@ -992,7 +994,7 @@ fn load_aws(
     if let Some(assume) = &assume {
         aws = aws.with_assume(assume.clone());
     }
-    let mut scrub_sources: Vec<Arc<dyn ScrubSource>> = Vec::new();
+    let mut scrub_sources: ScrubSources = Vec::new();
     if let Some(sso) = sso {
         scrub_sources.push(sso);
     }
