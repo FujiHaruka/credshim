@@ -65,7 +65,7 @@ The table shows which settings apply on reload and which need a restart. If you 
 
 | Applies immediately | Needs a restart (`sudo $bin service install`; connections in progress are closed) |
 | --- | --- |
-| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
+| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
 ## Checking a draft
 

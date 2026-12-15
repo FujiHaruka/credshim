@@ -89,11 +89,11 @@ If the host has a rule but the app gets a TLS certificate error and no `credshim
 
 ### `deny`
 
-403 (400 or 413 for some AWS refusals). A dummy was sent to a host that is not that rule's destination, a dummy was sent over plain HTTP, or the target is a link-local or cloud metadata address or an AWS sign-in or SSO endpoint. An EKS token asked for with an access key ID that is no rule's dummy is refused here too. If the destination is correct, fix the rule's `host`, `port`, `path_prefix`. For AWS, the message gives the reason (for example, an operation that issues credentials).
+403 (400 or 413 for some AWS refusals). A dummy was sent to a host that is not that rule's destination, a dummy was sent over plain HTTP, or the target is a link-local or cloud metadata address or an AWS sign-in or SSO endpoint. An EKS token asked for with an access key ID that is no rule's dummy is refused here too. If the destination is correct, fix the rule's `host`, `port`, `path_prefix`. For AWS, the message gives the reason (for example, an operation that issues credentials, or an `sts:AssumeRole` of an `[[aws_assume_role]]` with parameters that change the session).
 
 ### `not_allowed`
 
-403. The destination is right, but the request is outside `allow_methods`, `allow_paths` (`operations` for AWS, and `eks_clusters` for an EKS token from `credshim aws eks get-token`). If it should be allowed, add it to the rule's allowlist.
+403. The destination is right, but the request is outside `allow_methods`, `allow_paths` (`operations` for AWS, and `eks_clusters` for an EKS token from `credshim aws eks get-token`; with `--role-arn`, the role must be the `role_arn` of an `[[aws_assume_role]]` whose `source` is the rule). If it should be allowed, add it to the rule's allowlist.
 
 ### `limited`
 
@@ -105,7 +105,7 @@ If the host has a rule but the app gets a TLS certificate error and no `credshim
 
 ### `error`
 
-500 or 502. CredShim could not complete its own part: the rule's secret is not registered or is empty, the AWS SSO role credentials could not be obtained (the message says when `credshim aws sso login` is needed), the request could not be re-signed, or the upstream sent a compressed response that cannot be scrubbed of secrets.
+403, 500, or 502. CredShim could not complete its own part: the rule's secret is not registered or is empty, the AWS SSO role credentials could not be obtained (the message says when `credshim aws sso login` is needed), STS refused to assume the role of an `[[aws_assume_role]]` (403 `CredShimAssumeRoleRefused` with STS's code and message, for example when the role's trust policy does not allow the source) or could not be reached (502 `CredShimAssumeRoleUnavailable`), the request could not be re-signed, or the upstream sent a compressed response that cannot be scrubbed of secrets.
 
 ### `upstream`
 

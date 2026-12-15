@@ -16,6 +16,7 @@ pub struct GetToken<'a> {
     pub cluster_name: &'a str,
     pub region: Option<&'a str>,
     pub profile: Option<&'a str>,
+    pub role_arn: Option<&'a str>,
 }
 
 pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
@@ -36,6 +37,7 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
         cluster: args.cluster_name.to_string(),
         region,
         api_version: api_version(var("KUBERNETES_EXEC_INFO").as_deref()),
+        role_arn: args.role_arn.map(str::to_string),
     };
     let answer = credshim_mitm::fetch_eks_token(
         proxy,

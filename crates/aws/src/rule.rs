@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::time::Duration;
 
 use credshim_core::Limits;
 use credshim_core::dummy::ISSUED_PREFIXES;
@@ -40,6 +41,23 @@ pub struct AwsSsoRoleSpec {
     pub limits: Limits,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AwsAssumeRoleSpec {
+    pub name: String,
+    pub dummy_access_key_id: String,
+    pub source: String,
+    pub role_arn: String,
+    pub role_session_name: Option<String>,
+    pub duration_seconds: Option<u64>,
+    pub services: Option<Vec<String>>,
+    pub regions: Option<Vec<String>>,
+    pub operations: Option<Vec<String>>,
+    pub eks_clusters: Option<Vec<String>>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Static {
@@ -47,6 +65,86 @@ pub enum Source {
         secret_access_key: String,
     },
     Sso(SsoRole),
+    AssumeRole(AssumedRole),
+}
+
+pub const DEFAULT_ASSUME_DURATION: Duration = Duration::from_secs(3600);
+const ASSUME_DURATION_SECONDS: std::ops::RangeInclusive<u64> = 900..=43200;
+const SESSION_NAME_LEN: std::ops::RangeInclusive<usize> = 2..=64;
+const MAX_ROLE_PATH: usize = 576;
+const PARTITIONS: [(&str, &str); 3] = [
+    ("aws", "us-east-1"),
+    ("aws-cn", "cn-north-1"),
+    ("aws-us-gov", "us-gov-west-1"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssumedRole {
+    pub source: String,
+    pub role_arn: String,
+    pub session_name: String,
+    pub duration: Duration,
+}
+
+impl AssumedRole {
+    pub fn sts_region(&self) -> &'static str {
+        let partition = self.role_arn.split(':').nth(1).unwrap_or_default();
+        PARTITIONS
+            .iter()
+            .find(|(name, _)| *name == partition)
+            .map_or("us-east-1", |(_, region)| region)
+    }
+
+    pub fn sts_host(&self) -> String {
+        crate::eks::sts_host(self.sts_region())
+    }
+}
+
+pub fn is_role_arn(arn: &str) -> bool {
+    let mut fields = arn.splitn(6, ':');
+    let (Some("arn"), Some(partition), Some("iam"), Some(""), Some(account), Some(resource)) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return false;
+    };
+    PARTITIONS.iter().any(|(name, _)| *name == partition)
+        && account.len() == 12
+        && account.bytes().all(|b| b.is_ascii_digit())
+        && resource.strip_prefix("role/").is_some_and(|path| {
+            !path.is_empty()
+                && path.len() <= MAX_ROLE_PATH
+                && !path.starts_with('/')
+                && !path.ends_with('/')
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+=,.@_-/".contains(&b))
+        })
+}
+
+fn is_session_name(name: &str) -> bool {
+    SESSION_NAME_LEN.contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+=,.@_-".contains(&b))
+}
+
+fn default_session_name(rule: &str) -> String {
+    format!("credshim-{rule}")
+        .chars()
+        .take(*SESSION_NAME_LEN.end())
+        .collect()
+}
+
+pub fn assumed_from<'r>(rules: &'r [AwsRule], source: &str, role_arn: &str) -> Option<&'r AwsRule> {
+    rules.iter().find(|rule| {
+        rule.assumed_role()
+            .is_some_and(|role| role.source == source && role.role_arn == role_arn)
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -158,6 +256,22 @@ pub enum AwsRuleError {
     InvalidEksClusters(String),
     #[error("aws_key {0:?}: limits must be positive")]
     ZeroLimit(String),
+    #[error(
+        "aws_assume_role {rule:?}: source {from:?} must be the name of an aws_key or aws_sso_role"
+    )]
+    UnknownSource { rule: String, from: String },
+    #[error(
+        "aws_assume_role {0:?}: role_arn must be an IAM role ARN such as arn:aws:iam::123456789012:role/Name"
+    )]
+    InvalidRoleArn(String),
+    #[error(
+        "aws_assume_role {0:?}: role_session_name must be 2..=64 characters of letters, digits or '+=,.@_-'"
+    )]
+    InvalidSessionName(String),
+    #[error("aws_assume_role {0:?}: duration_seconds must be 900..=43200")]
+    InvalidDuration(String),
+    #[error("aws_assume_role {0:?} and {1:?} assume the same role from the same source")]
+    DuplicateAssumedRole(String, String),
     #[error(transparent)]
     Session(#[from] SsoSessionError),
 }
@@ -166,6 +280,19 @@ pub enum AwsRuleError {
 pub enum ScopeRefusal {
     Service,
     Region,
+}
+
+impl AwsRuleError {
+    pub fn is_assume_role(&self) -> bool {
+        matches!(
+            self,
+            AwsRuleError::UnknownSource { .. }
+                | AwsRuleError::InvalidRoleArn(_)
+                | AwsRuleError::InvalidSessionName(_)
+                | AwsRuleError::InvalidDuration(_)
+                | AwsRuleError::DuplicateAssumedRole(..)
+        )
+    }
 }
 
 impl AwsRule {
@@ -178,11 +305,26 @@ impl AwsRule {
         roles: &[AwsSsoRoleSpec],
         sessions: &[SsoSession],
     ) -> Result<Vec<Self>, AwsRuleError> {
-        let rules = keys
+        Self::from_sections(keys, roles, &[], sessions)
+    }
+
+    pub fn from_sections(
+        keys: &[AwsKeySpec],
+        roles: &[AwsSsoRoleSpec],
+        assumed: &[AwsAssumeRoleSpec],
+        sessions: &[SsoSession],
+    ) -> Result<Vec<Self>, AwsRuleError> {
+        let mut rules = keys
             .iter()
             .map(Self::from_spec)
             .chain(roles.iter().map(|spec| Self::from_role(spec, sessions)))
             .collect::<Result<Vec<_>, _>>()?;
+        let sources: Vec<&str> = rules.iter().map(|rule| rule.name.as_str()).collect();
+        let assumed = assumed
+            .iter()
+            .map(|spec| Self::from_assumed(spec, &sources))
+            .collect::<Result<Vec<_>, _>>()?;
+        rules.extend(assumed);
         let mut names = HashSet::new();
         for rule in &rules {
             if !names.insert(rule.name.as_str()) {
@@ -196,8 +338,65 @@ impl AwsRule {
                     b.name.clone(),
                 ));
             }
+            if let Some(role) = a.assumed_role()
+                && let Some(b) = rules[i + 1..].iter().find(|b| {
+                    b.assumed_role().is_some_and(|other| {
+                        other.source == role.source && other.role_arn == role.role_arn
+                    })
+                })
+            {
+                return Err(AwsRuleError::DuplicateAssumedRole(
+                    a.name.clone(),
+                    b.name.clone(),
+                ));
+            }
         }
         Ok(rules)
+    }
+
+    fn from_assumed(spec: &AwsAssumeRoleSpec, sources: &[&str]) -> Result<Self, AwsRuleError> {
+        let name = spec.name.clone();
+        if !is_identifier(&name) {
+            return Err(AwsRuleError::InvalidName(name));
+        }
+        if !sources.contains(&spec.source.as_str()) {
+            return Err(AwsRuleError::UnknownSource {
+                rule: name,
+                from: spec.source.clone(),
+            });
+        }
+        if !is_role_arn(&spec.role_arn) {
+            return Err(AwsRuleError::InvalidRoleArn(name));
+        }
+        let session_name = match &spec.role_session_name {
+            Some(session_name) if is_session_name(session_name) => session_name.clone(),
+            Some(_) => return Err(AwsRuleError::InvalidSessionName(name)),
+            None => default_session_name(&name),
+        };
+        let duration = match spec.duration_seconds {
+            Some(seconds) if ASSUME_DURATION_SECONDS.contains(&seconds) => {
+                Duration::from_secs(seconds)
+            }
+            Some(_) => return Err(AwsRuleError::InvalidDuration(name)),
+            None => DEFAULT_ASSUME_DURATION,
+        };
+        Self::build(
+            name,
+            &spec.dummy_access_key_id,
+            Source::AssumeRole(AssumedRole {
+                source: spec.source.clone(),
+                role_arn: spec.role_arn.clone(),
+                session_name,
+                duration,
+            }),
+            Filters {
+                services: spec.services.as_deref(),
+                regions: spec.regions.as_deref(),
+                operations: spec.operations.as_deref(),
+                eks_clusters: spec.eks_clusters.as_deref(),
+                limits: spec.limits,
+            },
+        )
     }
 
     fn from_spec(spec: &AwsKeySpec) -> Result<Self, AwsRuleError> {
@@ -339,6 +538,13 @@ impl AwsRule {
 
     pub fn source(&self) -> &Source {
         &self.source
+    }
+
+    pub fn assumed_role(&self) -> Option<&AssumedRole> {
+        match &self.source {
+            Source::AssumeRole(role) => Some(role),
+            _ => None,
+        }
     }
 
     pub fn refuses(&self, scope: &Scope) -> Option<ScopeRefusal> {

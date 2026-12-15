@@ -18,6 +18,7 @@ pub(crate) enum Outcome {
     Denied(String),
     Blocked,
     Resigned(String),
+    Assumed(String),
     Issued(String),
     NotAllowed(String),
     Limited(String),
@@ -35,6 +36,7 @@ impl Outcome {
             Outcome::Exchanged(_) => "oauth",
             Outcome::Denied(_) | Outcome::Blocked => "deny",
             Outcome::Resigned(_) => "resign",
+            Outcome::Assumed(_) => "assume_role",
             Outcome::Issued(_) => "eks_token",
             Outcome::NotAllowed(_) => "not_allowed",
             Outcome::Limited(_) => "limited",
@@ -51,6 +53,7 @@ impl Outcome {
             Outcome::Exchanged(rule)
             | Outcome::Denied(rule)
             | Outcome::Resigned(rule)
+            | Outcome::Assumed(rule)
             | Outcome::Issued(rule)
             | Outcome::NotAllowed(rule)
             | Outcome::Limited(rule)
@@ -204,7 +207,9 @@ impl Stats {
                     bump(name, |c| &mut c.injected);
                 }
             }
-            Outcome::Resigned(name) | Outcome::Issued(name) => bump(name, |c| &mut c.injected),
+            Outcome::Resigned(name) | Outcome::Assumed(name) | Outcome::Issued(name) => {
+                bump(name, |c| &mut c.injected)
+            }
             Outcome::Exchanged(name) => bump(name, |c| &mut c.exchanged),
             Outcome::Denied(name) => bump(name, |c| &mut c.denied),
             Outcome::NotAllowed(name) => bump(name, |c| &mut c.not_allowed),

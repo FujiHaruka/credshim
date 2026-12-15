@@ -92,7 +92,7 @@ impl Fixture {
                     role.clone(),
                     rule.dummy().to_string(),
                 ),
-                credshim_aws::Source::Static { .. } => unreachable!(),
+                _ => unreachable!(),
             })
             .collect();
         let store: Arc<dyn SecretStore> =

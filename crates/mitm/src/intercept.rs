@@ -16,7 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::LazyConfigAcceptor;
 
 use credshim_aws::refusal::Format;
-use credshim_aws::{Aws, CredentialError, Decision, Reason};
+use credshim_aws::{AssumeAnswer, Aws, CredentialError, Decision, Reason};
 use credshim_core::{Destination, InjectError, Injector, Permit, Verdict};
 use credshim_oauth::{Exchange, OAuth};
 
@@ -665,6 +665,9 @@ impl Session {
                     labels,
                 )))
             }
+            Decision::Assume(answer) => {
+                Err(Box::new(self.answer_assume_role(aws, parts, answer).await))
+            }
             Decision::Resign(plan) => {
                 let rule = plan.rule.name().to_string();
                 let labels = AwsLabels::new(&plan.labels, None);
@@ -732,6 +735,62 @@ impl Session {
                         )))
                     }
                 }
+            }
+        }
+    }
+
+    async fn answer_assume_role(
+        &self,
+        aws: &Aws,
+        parts: &http::request::Parts,
+        answer: AssumeAnswer<'_>,
+    ) -> Relayed {
+        let target = &self.target;
+        let source = answer.source.name().to_string();
+        let rule = answer.rule.name().to_string();
+        let service = answer
+            .labels
+            .scope
+            .as_ref()
+            .map(|scope| scope.service.clone());
+        let _permit = match aws.admit(answer.source) {
+            Ok(permit) => permit,
+            Err(over) => {
+                tracing::warn!(rule = %source, limit = over.limit, host = %target.host, "AssumeRole exceeds the source rule's limits");
+                let format = Format::of(parts, service.as_deref());
+                return Relayed::new(
+                    Outcome::Limited(source),
+                    over_limit(&over, Some((format, "CredShimLimitExceeded"))),
+                    Some(AwsLabels::new(&answer.labels, Some(Reason::Limited))),
+                );
+            }
+        };
+        match aws.assumed(answer.rule).await {
+            Ok(assumed) => {
+                tracing::info!(%rule, %source, host = %target.host, "answered AssumeRole with the dummy of the assumed role");
+                let response =
+                    credshim_aws::assume::answer(answer.rule.dummy(), &assumed).map(full);
+                Relayed::new(
+                    Outcome::Assumed(rule),
+                    response,
+                    Some(AwsLabels::new(&answer.labels, None)),
+                )
+            }
+            Err(err) => {
+                tracing::warn!(%rule, %source, host = %target.host, error = %err, "could not assume the role for AssumeRole");
+                let (reason, code, outcome) = credential_failure(&err, rule);
+                let response = refuse_aws(
+                    code,
+                    Topic::Error,
+                    err.to_string(),
+                    Format::of(parts, service.as_deref()),
+                    refusal_code(reason),
+                );
+                Relayed::new(
+                    outcome,
+                    response,
+                    Some(AwsLabels::new(&answer.labels, Some(reason))),
+                )
             }
         }
     }
@@ -1067,6 +1126,16 @@ pub(crate) fn credential_failure(
             StatusCode::FORBIDDEN,
             Outcome::Denied(rule),
         ),
+        CredentialError::RoleRefused { .. } => (
+            Reason::AssumeRoleRefused,
+            StatusCode::FORBIDDEN,
+            Outcome::Denied(rule),
+        ),
+        CredentialError::RoleUnavailable { .. } => (
+            Reason::AssumeRoleUnavailable,
+            StatusCode::BAD_GATEWAY,
+            Outcome::Failed(rule),
+        ),
         _ => (
             Reason::SsoUnavailable,
             StatusCode::BAD_GATEWAY,
@@ -1079,6 +1148,8 @@ fn refusal_code(reason: Reason) -> &'static str {
     match reason {
         Reason::SsoLoginRequired => "CredShimSsoLoginRequired",
         Reason::SsoRefused => "CredShimSsoRoleRefused",
+        Reason::AssumeRoleRefused => "CredShimAssumeRoleRefused",
+        Reason::AssumeRoleUnavailable => "CredShimAssumeRoleUnavailable",
         _ => "CredShimSsoUnavailable",
     }
 }

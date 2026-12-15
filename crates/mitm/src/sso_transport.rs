@@ -66,7 +66,7 @@ impl Transport for UpstreamTransport {
         Box::pin(async move {
             tokio::time::timeout(TIMEOUT, self.exchange(request))
                 .await
-                .map_err(|_| TransportError("timed out talking to IAM Identity Center".into()))?
+                .map_err(|_| TransportError("timed out talking to AWS".into()))?
         })
     }
 }

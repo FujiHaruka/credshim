@@ -8,9 +8,9 @@
 
 ## 使えないもの
 
-- 認証情報を発行する操作（`sts:AssumeRole`・`GetSessionToken`、`iam:CreateAccessKey`、`s3:CreateSession` など37操作）は、ルールによらず拒否する。本物の認証情報が応答で返ってしまうため。
+- 認証情報を発行する操作（`sts:AssumeRole`・`GetSessionToken`、`iam:CreateAccessKey`、`s3:CreateSession` など37操作）は、ルールによらず拒否する。本物の認証情報が応答で返ってしまうため。例外は `[[aws_assume_role]]` に書いたロールの `sts:AssumeRole` だけで、プロキシがダミーで答える（[AssumeRole で引き受けるロール](#assumerole-で引き受けるロール)）。
 - SSO OIDC、SSO ポータル、`aws login` の signin のホストへの接続は、AWS の設定が無くても常に拒否する。そのため `aws sso login`（代わりに `credshim aws sso login` を使う）は動かない。
-- AssumeRole するプロファイル、`aws s3 presign` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足す。
+- `aws s3 presign` などクライアント側で署名するもの、S3 Express One Zone は動かない。複数のアカウントやロールを使うなら、それぞれに `[[aws_key]]` か `[[aws_sso_role]]` を1つずつ足し、AssumeRole で引き受けるロールには `[[aws_assume_role]]` を1つずつ足す。
 - EKS クラスタの API エンドポイントと EKS の OIDC 発行元は手を加えずに通すので、Terraform や `kubectl` はクラスタ自身の証明書でつながる。`aws eks get-token` で得るクラスタ用のトークンはクライアント側でダミーで署名するため、クラスタはそれに 401（未認証）を返す。トークンは代わりに `credshim aws eks get-token` で得る（[Amazon EKS](#amazon-eks)）。
 
 ## 静的アクセスキー
@@ -97,6 +97,35 @@ regions = ["ap-northeast-1"]
 - ブラウザが `login` を実行しているコンピューターに戻れないとき（管理者のセッションが別のコンピューターからの SSH ログインのときなど）は、`--use-device-code` を付ける。`login` は、スマートフォンなどどこのブラウザでも承認できる URL とコードを表示する。
 - 許可するのは、管理者のセッションで `login` を実行した直後にそのセッションのブラウザに開いたページか、`login` が表示した URL から自分で開いたページだけ。エージェントは自分でログインを始めて、見た目が同じページを開発ユーザーのブラウザに開けるので、開発ユーザーのブラウザに出たログインのページは許可しない。`--use-device-code` では、覚えのないデバイスコードを承認しない。[脅威モデル](threat-model.md#aws-認証情報) を参照。
 
+## AssumeRole で引き受けるロール
+
+すでにあるルールから `sts:AssumeRole` で引き受けるロール（Terraform の AWS プロバイダの `assume_role` ブロック、`role_arn` と `source_profile` のあるプロファイル、`aws eks get-token --role-arn`）は、そのロールを書いた `[[aws_assume_role]]` を足す。プロキシは元のルールの本物の認証情報でロールを自分で引き受け、一時的な認証情報をメモリにだけ置き、期限の10分前に取り直す。クライアントには渡さない。
+
+- 元のルールのダミーで署名した、`role_arn` の `sts:AssumeRole` には、AWS へ送らずにプロキシが答える。答えのアクセスキー ID は `[[aws_assume_role]]` の `dummy_access_key_id` で、シークレットアクセスキーとセッショントークンはダミーの値。クライアントがそれで署名したリクエストは、ほかのルールと同じく、ロールの本物の一時的な認証情報で署名し直す。
+- `credshim aws eks get-token --role-arn <role_arn>` で、ロールの認証情報で署名したクラスタ用のトークンを得る（[Amazon EKS](#amazon-eks)）。
+- 引き受けられるのはここに書いたロールだけ。ほかのロールの、ほかのルールからの、`[[aws_assume_role]]` のダミーで署名した（ロールの連鎖の）`sts:AssumeRole` は、これまでどおり拒否する（`credential_operation`）。
+
+```toml
+[[aws_assume_role]]
+name = "stg-eks-owner"
+dummy_access_key_id = "CREDSHIMAWS..."
+source = "aws-sso"                   # [[aws_key]] か [[aws_sso_role]] の名前
+role_arn = "arn:aws:iam::123456789012:role/stg-EKSOwnerRole"
+role_session_name = "credshim-stg-eks-owner"   # 既定は credshim-<name>
+duration_seconds = 3600              # 既定は3600（900..=43200）
+eks_clusters = ["stg-eks"]           # services・regions・operations・limits もほかのルールと同じ
+```
+
+- `role_session_name` は AWS が CloudTrail に残すセッション名。クライアントが送る名前は使わない。どのクライアントも一組の一時的な認証情報を共有するため。
+- SSO のロールから引き受けるのはロールの連鎖で、AWS が1時間までに制限するので、元が `[[aws_sso_role]]` なら `duration_seconds` は既定のままにする。
+- `sts:AssumeRole` の呼び出しは元のルールの呼び出しとして確かめる。元のルールの `services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:AssumeRole` を足す。`[[aws_assume_role]]` 自身の `services`・`regions`・`operations`・`limits`・`eks_clusters` は、そのダミーで署名したリクエストに効く。
+- 呼び出しに付けてよいのは `RoleArn`・`RoleSessionName`・`DurationSeconds` だけ。セッションを変えるパラメータ（`Policy`・`PolicyArns`・`Tags`・`TransitiveTagKeys`・`ExternalId`・`SerialNumber`・`TokenCode`・`SourceIdentity`・`ProvidedContexts`）は 403（`assume_role_parameters`）。共有する認証情報はそれに合わせられず、無視すると頼んだより広い権限をクライアントに渡すことになるため。
+- プロキシは `us-east-1` の STS に頼む（`aws-cn` のロールは `cn-north-1`、`aws-us-gov` は `us-gov-west-1`）。ロールの信頼ポリシーが元を許していないなどで STS が断ると、リクエストには STS のコードとメッセージ付きの 403 `CredShimAssumeRoleRefused` を返し、監査ログに `assume_role_refused` を残す。STS につながらないときは 502 `CredShimAssumeRoleUnavailable`（`assume_role_unavailable`）。失敗したあと、プロキシは5秒待ってから STS に頼み直す。
+- 答えた `sts:AssumeRole` はすべて、判定 `assume_role` と `[[aws_assume_role]]` の名前とともに監査ログに残る。
+- `/etc/credshim/keys.env` には `[[aws_assume_role]]` のプロファイルも載るので、クライアントは引き受ける代わりにそのプロファイルでロールを直接使うこともできる。
+
+Terraform や `aws` コマンドは変えなくてよい。`AWS_PROFILE` を元のルールのプロファイルにすれば、AWS プロバイダの `assume_role { role_arn = ... }` ブロックや、[Amazon EKS](#amazon-eks) のラッパーを通した `aws eks get-token --role-arn ...` の `exec` はそのまま動く。
+
 ## Amazon EKS
 
 `aws eks get-token` はクラスタ用のトークンを自分で作る。持っているアクセスキーで `sts:GetCallerIdentity` の URL に署名し、クラスタは誰が署名したかを STS に問い合わせる。ダミーで署名したトークンは拒否され、クラスタのエンドポイントはクライアントが証明書をピン留めするトンネルなので、プロキシが途中でトークンを差し替えることもできない。そこで `credshim aws eks get-token` がプロキシにトークンを頼む。プロキシはルールの本物の認証情報で署名し、クライアントに渡す。クライアントが本物の認証情報から作った値を受け取るのはここだけなので、ルールにクラスタを書かない限り発行しない。
@@ -115,6 +144,7 @@ eks_clusters = ["my-cluster"]        # このルールでトークンを発行�
 - プロキシは要求を、クラスタのリージョンでの `sts:GetCallerIdentity` の呼び出しとして確かめる。`services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:GetCallerIdentity` を足す。`eks_clusters` に無いクラスタは 403（`not_allowed`）。
 - 発行したトークンはすべて、判定 `eks_token`、ルール、クラスタ、リージョンとともに監査ログに残る。トークン自体はログに出さない。
 - `credshim config check` は、クラスタを書いたルールに `!!` を付ける。
+- `[[aws_assume_role]]` のロールのトークンは、ロールの認証情報で署名し、ロールの `eks_clusters` にクラスタが要る。`--role-arn` が、`source` がそのルールである `[[aws_assume_role]]` の `role_arn` でなければ 403（`not_allowed`、`role_not_assumable`）。
 
 ```sh
 # 開発ユーザーのセッション
@@ -125,6 +155,7 @@ credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
 
 - ルールはダミーのアクセスキー ID で決まる。探し方は `aws` コマンドと同じで、`AWS_ACCESS_KEY_ID`、次にプロファイル（`--profile`、`AWS_PROFILE`、なければ `default`）を `AWS_SHARED_CREDENTIALS_FILE`（既定 `~/.aws/credentials`）、`AWS_CONFIG_FILE`（既定 `~/.aws/config`）の順に見る。`--profile` を付けると `AWS_ACCESS_KEY_ID` は見ない。
 - リージョンは `--region`、`AWS_REGION`、`AWS_DEFAULT_REGION`、プロファイルの `region` の順。
+- `--role-arn` を付けると、`aws eks get-token` と同じくそのロールとしてトークンを得る。元のルールはダミーのアクセスキーで決まり、ロールは `source` がそのルールである `[[aws_assume_role]]` の `role_arn` でなければならない（[AssumeRole で引き受けるロール](#assumerole-で引き受けるロール)）。
 - プロキシには `HTTPS_PROXY` でつなぎ、CA は `AWS_CA_BUNDLE`（なければ `NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`）のものを信頼する。どれも `/etc/credshim/env` が設定する。
 - 出力の `apiVersion` は `aws eks get-token` と同じく `KUBERNETES_EXEC_INFO` に従う（既定は `client.authentication.k8s.io/v1beta1`）。
 - プロキシが `credshim` コマンドより古いと、トークンの代わりに doctor の応答を返し、コマンドは `the proxy did not answer with an ExecCredential` で止まる。`sudo $bin service install` でプロキシを再起動する。

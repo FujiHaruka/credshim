@@ -22,21 +22,27 @@ const DUMMY_HEADER: &str = "x-credshim-aws-access-key-id";
 const CLUSTER: &str = "cluster";
 const REGION: &str = "region";
 const API_VERSION: &str = "api_version";
+const ROLE_ARN: &str = "role_arn";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenRequest {
     pub cluster: String,
     pub region: String,
     pub api_version: ApiVersion,
+    pub role_arn: Option<String>,
 }
 
 impl TokenRequest {
     fn path_and_query(&self) -> String {
-        let query = form_urlencoded::Serializer::new(String::new())
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query
             .append_pair(CLUSTER, &self.cluster)
             .append_pair(REGION, &self.region)
-            .append_pair(API_VERSION, self.api_version.as_str())
-            .finish();
+            .append_pair(API_VERSION, self.api_version.as_str());
+        if let Some(role_arn) = &self.role_arn {
+            query.append_pair(ROLE_ARN, role_arn);
+        }
+        let query = query.finish();
         format!("{EKS_TOKEN_PATH}?{query}")
     }
 
@@ -71,10 +77,21 @@ impl TokenRequest {
                 format!("api_version must be one of {}", accepted.join(", "))
             })?,
         };
+        let role_arn = match value(ROLE_ARN) {
+            None => None,
+            Some(arn) if credshim_aws::rule::is_role_arn(arn) => Some(arn.to_string()),
+            Some(_) => {
+                return Err(
+                    "role_arn must be an IAM role ARN such as arn:aws:iam::123456789012:role/Name"
+                        .into(),
+                );
+            }
+        };
         Ok(Self {
             cluster: cluster.to_string(),
             region: region.to_string(),
             api_version,
+            role_arn,
         })
     }
 }
@@ -161,7 +178,7 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let routing = live.current();
-    let Some((aws, rule)) = routing
+    let Some((aws, source)) = routing
         .services
         .aws
         .as_deref()
@@ -178,6 +195,26 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
                 Reason::UnknownDummy.describe(),
             ),
         );
+    };
+    let rule = match &request.role_arn {
+        None => source,
+        Some(role_arn) => match aws.assumed_from(source, role_arn) {
+            Some(assumed) => assumed,
+            None => {
+                let name = source.name().to_string();
+                tracing::warn!(rule = %name, %role_arn, cluster = %request.cluster, "EKS token refused: the role is not an aws_assume_role of the rule");
+                labels.reason = Reason::RoleNotAssumable.name();
+                let why = format!(
+                    "AWS rule {name}, role {role_arn}: {}",
+                    Reason::RoleNotAssumable.describe()
+                );
+                return (
+                    Outcome::NotAllowed(name),
+                    labels,
+                    refuse(StatusCode::FORBIDDEN, Topic::NotAllowed, why),
+                );
+            }
+        },
     };
     let name = rule.name().to_string();
     if let Err(reason) = eks::check(rule, &request.cluster, &request.region) {

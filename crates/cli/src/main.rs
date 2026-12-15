@@ -25,8 +25,10 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
-use credshim_aws::{Aws, AwsCredentials, Signer, SsoOptions, SsoProvider, SsoSession};
-use credshim_core::{BaseUrls, Rule, RuleSet, Secrets};
+use credshim_aws::{
+    AssumeProvider, Aws, AwsCredentials, Signer, SsoOptions, SsoProvider, SsoSession,
+};
+use credshim_core::{BaseUrls, Rule, RuleSet, ScrubSource, Secrets};
 use credshim_mitm::{
     AUDIT_TARGET, CertificateAuthority, Details, Guide, Proxy, ProxyConfig, Reloader, Stats,
     Upstream, UpstreamTransport,
@@ -258,6 +260,12 @@ enum EksCommand {
             help = "AWS profile whose dummy access key picks the rule (default: AWS_ACCESS_KEY_ID, then AWS_PROFILE)"
         )]
         profile: Option<String>,
+        #[arg(
+            long,
+            value_name = "ARN",
+            help = "IAM role to get the token as; it must be the role_arn of an [[aws_assume_role]] whose source is the rule the dummy access key picks"
+        )]
+        role_arn: Option<String>,
         #[arg(
             long,
             value_name = "FORMAT",
@@ -626,6 +634,7 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                             cluster_name,
                             region,
                             profile,
+                            role_arn,
                             output: _,
                         },
                 },
@@ -634,6 +643,7 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                 cluster_name: &cluster_name,
                 region: region.as_deref(),
                 profile: profile.as_deref(),
+                role_arn: role_arn.as_deref(),
             })
             .await
         }
@@ -921,13 +931,14 @@ fn load_aws(
     config: &config::Config,
     store: &Arc<dyn SecretStore>,
     upstream: &Upstream,
-) -> anyhow::Result<Option<(Aws, Option<Arc<SsoProvider>>)>> {
+) -> anyhow::Result<Option<(Aws, Vec<Arc<dyn ScrubSource>>)>> {
     if !config.has_aws() {
         return Ok(None);
     }
     let (sessions, rules) = config.aws_rules()?;
     let mut signer = Signer::default();
     let mut roles = Vec::new();
+    let mut assumed = Vec::new();
     for rule in &rules {
         match rule.source() {
             credshim_aws::Source::Static {
@@ -947,6 +958,11 @@ fn load_aws(
                 role.clone(),
                 rule.dummy().to_string(),
             )),
+            credshim_aws::Source::AssumeRole(role) => assumed.push((
+                rule.name().to_string(),
+                role.clone(),
+                rule.dummy().to_string(),
+            )),
         }
     }
     let sso = (!roles.is_empty()).then(|| {
@@ -958,6 +974,13 @@ fn load_aws(
             SsoOptions::default(),
         ))
     });
+    let assume = (!assumed.is_empty()).then(|| {
+        Arc::new(AssumeProvider::new(
+            assumed,
+            Arc::new(UpstreamTransport::new(upstream.clone())),
+            SsoOptions::default().refresh_before,
+        ))
+    });
     let max_body = config
         .aws
         .max_body_bytes
@@ -966,7 +989,17 @@ fn load_aws(
     if let Some(sso) = &sso {
         aws = aws.with_sso(sso.clone());
     }
-    Ok(Some((aws, sso)))
+    if let Some(assume) = &assume {
+        aws = aws.with_assume(assume.clone());
+    }
+    let mut scrub_sources: Vec<Arc<dyn ScrubSource>> = Vec::new();
+    if let Some(sso) = sso {
+        scrub_sources.push(sso);
+    }
+    if let Some(assume) = assume {
+        scrub_sources.push(assume);
+    }
+    Ok(Some((aws, scrub_sources)))
 }
 
 fn sso_session(config: &config::Config, name: &str) -> anyhow::Result<SsoSession> {

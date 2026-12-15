@@ -90,6 +90,7 @@ impl Fixture {
                 cluster: cluster.into(),
                 region: REGION.into(),
                 api_version,
+                role_arn: None,
             },
             TIMEOUT,
         )

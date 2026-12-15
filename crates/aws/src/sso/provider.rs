@@ -1,6 +1,5 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use credshim_core::ScrubSource;
@@ -11,15 +10,13 @@ use secrecy::SecretString;
 use super::SsoSession;
 use super::api::{Api, RoleCredentials, Token, Transport};
 use super::stored::StoredLogin;
+use crate::ledger::ScrubLedger;
 use crate::resign::{AwsCredentials, SCRUBBED_SECRET};
 use crate::rule::SsoRole;
 
 const SCRUBBED_TOKEN: &str = "credshim-scrubbed-aws-sso-token";
-const KEPT_GENERATIONS: usize = 2;
 const REFRESH_BACKOFF: Duration = Duration::from_secs(30);
 const ROLE_RETRY_AFTER: Duration = Duration::from_secs(5);
-
-type ScrubPairs = Vec<(SecretString, String)>;
 
 #[derive(Clone, Debug)]
 pub struct SsoOptions {
@@ -50,6 +47,24 @@ pub enum CredentialError {
     Unusable,
     #[error("no credentials are loaded for aws rule {0:?}")]
     NotLoaded(String),
+    #[error("STS refused to assume role {role_arn} ({status} {code}): {message}")]
+    RoleRefused {
+        role_arn: String,
+        status: StatusCode,
+        code: String,
+        message: String,
+    },
+    #[error("could not assume role {role_arn} through STS: {reason}")]
+    RoleUnavailable { role_arn: String, reason: String },
+}
+
+impl CredentialError {
+    pub(crate) fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            CredentialError::Unavailable { .. } | CredentialError::RoleUnavailable { .. }
+        )
+    }
 }
 
 struct SessionState {
@@ -109,8 +124,7 @@ pub struct SsoProvider {
     store: Arc<dyn SecretStore>,
     transport: Arc<dyn Transport>,
     options: SsoOptions,
-    generation: AtomicU64,
-    scrub: Mutex<BTreeMap<String, VecDeque<ScrubPairs>>>,
+    ledger: ScrubLedger,
 }
 
 impl std::fmt::Debug for SsoProvider {
@@ -159,8 +173,7 @@ impl SsoProvider {
             store,
             transport,
             options,
-            generation: AtomicU64::new(0),
-            scrub: Mutex::default(),
+            ledger: ScrubLedger::default(),
         };
         for state in provider.sessions.values() {
             let mut login = state
@@ -242,7 +255,7 @@ impl SsoProvider {
             Err(err) => return Err(err),
         };
         let expiration = fresh.expiration;
-        self.record(
+        self.ledger.record(
             format!("role:{rule}"),
             vec![
                 (fresh.access_key_id.clone(), slot.dummy.clone()),
@@ -502,7 +515,7 @@ impl SsoProvider {
     }
 
     fn record_login(&self, session: &SsoSession, login: &StoredLogin) {
-        self.record(
+        self.ledger.record(
             format!("session:{}", session.name()),
             login
                 .secrets()
@@ -511,34 +524,14 @@ impl SsoProvider {
                 .collect(),
         );
     }
-
-    fn record(&self, key: String, pairs: ScrubPairs) {
-        let mut scrub = self
-            .scrub
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let kept = scrub.entry(key).or_default();
-        kept.push_back(pairs);
-        while kept.len() > KEPT_GENERATIONS {
-            kept.pop_front();
-        }
-        self.generation.fetch_add(1, Ordering::AcqRel);
-    }
 }
 
 impl ScrubSource for SsoProvider {
     fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.ledger.generation()
     }
 
     fn pairs(&self) -> Vec<(SecretString, String)> {
-        self.scrub
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .values()
-            .flatten()
-            .flatten()
-            .cloned()
-            .collect()
+        self.ledger.pairs()
     }
 }

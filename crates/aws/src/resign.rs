@@ -8,8 +8,10 @@ use aws_sigv4::http_request::{
     sign,
 };
 use aws_sigv4::sign::v4;
-use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
+use bytes::Bytes;
+use http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderName, HeaderValue};
 use http::request::Parts;
+use http::{Method, Request};
 use secrecy::{ExposeSecret, SecretString};
 use tracing::subscriber::NoSubscriber;
 
@@ -17,6 +19,7 @@ use crate::auth::{AuthError, X_AMZ_DATE};
 use crate::policy::{Payload, Resign, S3};
 
 pub const X_AMZ_SECURITY_TOKEN: HeaderName = HeaderName::from_static("x-amz-security-token");
+const FORM_CONTENT_TYPE: &str = "application/x-www-form-urlencoded; charset=utf-8";
 pub(crate) const SCRUBBED_SECRET: &str = "credshim-scrubbed-aws-secret-access-key";
 
 pub struct AwsCredentials {
@@ -205,4 +208,51 @@ pub fn resign(
             .insert(HeaderName::from_static(header.name()), value);
     }
     Ok(())
+}
+
+pub(crate) fn signed_sts_request(
+    credentials: &AwsCredentials,
+    host: &str,
+    region: &str,
+    body: Bytes,
+    time: std::time::SystemTime,
+) -> Result<Request<Bytes>, ResignError> {
+    let url = format!("https://{host}/");
+    let signable = SignableRequest::new(
+        "POST",
+        url.as_str(),
+        [("content-type", FORM_CONTENT_TYPE)].into_iter(),
+        SignableBody::Bytes(&body),
+    )
+    .map_err(|_| ResignError::Signing)?;
+    let identity = credentials.signing().into();
+    let params = v4::SigningParams::builder()
+        .identity(&identity)
+        .region(region)
+        .name("sts")
+        .time(time)
+        .settings(SigningSettings::default())
+        .build()
+        .map_err(|_| ResignError::Signing)?
+        .into();
+    let signed =
+        tracing::subscriber::with_default(NoSubscriber::default(), || sign(signable, &params));
+    let (instructions, _) = signed.map_err(|_| ResignError::Signing)?.into_parts();
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri(&url)
+        .header(HOST, host)
+        .header(CONTENT_TYPE, FORM_CONTENT_TYPE)
+        .header(CONTENT_LENGTH, body.len())
+        .body(body)
+        .map_err(|_| ResignError::Signing)?;
+    let (headers, _) = instructions.into_parts();
+    for header in headers {
+        let mut value = HeaderValue::from_str(header.value()).map_err(|_| ResignError::Signing)?;
+        value.set_sensitive(true);
+        request
+            .headers_mut()
+            .insert(HeaderName::from_static(header.name()), value);
+    }
+    Ok(request)
 }

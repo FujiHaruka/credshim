@@ -224,6 +224,47 @@ async fn an_aws_rule_that_issues_eks_tokens_is_marked() {
 }
 
 #[tokio::test]
+async fn an_assumed_role_is_listed_with_its_source() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_sso_session]]\nname = \"sso\"\nstart_url = \"https://example.awsapps.com/start\"\nregion = \"us-east-1\"\n\n[[aws_sso_role]]\nname = \"admin\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"AWSAdministratorAccess\"\n\n[[aws_assume_role]]\nname = \"stg-owner\"\ndummy_access_key_id = \"CREDSHIMAWSOWNER0123456789AB\"\nsource = \"admin\"\nrole_arn = \"arn:aws:iam::123456789012:role/stg-EKSOwnerRole\"\neks_clusters = [\"stg-eks\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("  aws_assume_role \"stg-owner\": role arn:aws:iam::123456789012:role/stg-EKSOwnerRole assumed with the credentials of \"admin\" -> AWS endpoints only\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("      EKS tokens for clusters stg-eks -> the client  !!"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn an_assumed_role_with_an_unknown_source_points_to_its_docs() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_assume_role]]\nname = \"stg-owner\"\ndummy_access_key_id = \"CREDSHIMAWSOWNER0123456789AB\"\nsource = \"admin\"\nrole_arn = \"arn:aws:iam::123456789012:role/stg-EKSOwnerRole\"\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(!checked.status.success());
+    let stderr = text(&checked.stderr);
+    assert!(stderr.contains("source \"admin\""), "{stderr}");
+    assert!(
+        stderr.contains("credshim docs aws#assumed-roles"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
 async fn control_characters_in_a_draft_cannot_redraw_the_destinations() {
     let home = tempfile::tempdir().unwrap();
     for (contents, reason) in [

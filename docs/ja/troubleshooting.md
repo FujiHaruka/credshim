@@ -89,11 +89,11 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `deny`
 
-403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由が出る（認証情報を発行する操作など）。
+403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由が出る（認証情報を発行する操作や、セッションを変えるパラメータを付けた `[[aws_assume_role]]` の `sts:AssumeRole` など）。
 
 ### `not_allowed`
 
-403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。許可するべきものなら、ルールの許可リストに足す。
+403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`。`--role-arn` を付けたなら、ロールは `source` がそのルールである `[[aws_assume_role]]` の `role_arn` でなければならない）の外。許可するべきものなら、ルールの許可リストに足す。
 
 ### `limited`
 
@@ -105,7 +105,7 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `error`
 
-500 か 502。CredShim 自身の処理ができなかった。ルールの秘密が登録されていない・空、AWS SSO のロールの認証情報を取れなかった（`credshim aws sso login` が要るときはメッセージがそう言う）、再署名できなかった、上流が圧縮した応答を返して秘密を消せなかった、のどれか。
+403・500・502 のどれか。CredShim 自身の処理ができなかった。ルールの秘密が登録されていない・空、AWS SSO のロールの認証情報を取れなかった（`credshim aws sso login` が要るときはメッセージがそう言う）、`[[aws_assume_role]]` のロールを STS が引き受けさせなかった（403 `CredShimAssumeRoleRefused`。STS のコードとメッセージ付き。ロールの信頼ポリシーが元を許していないときなど）か STS につながらなかった（502 `CredShimAssumeRoleUnavailable`）、再署名できなかった、上流が圧縮した応答を返して秘密を消せなかった、のどれか。
 
 ### `upstream`
 
