@@ -339,11 +339,7 @@ impl AwsRule {
                 ));
             }
             if let Some(role) = a.assumed_role()
-                && let Some(b) = rules[i + 1..].iter().find(|b| {
-                    b.assumed_role().is_some_and(|other| {
-                        other.source == role.source && other.role_arn == role.role_arn
-                    })
-                })
+                && let Some(b) = assumed_from(&rules[i + 1..], &role.source, &role.role_arn)
             {
                 return Err(AwsRuleError::DuplicateAssumedRole(
                     a.name.clone(),

@@ -255,9 +255,8 @@ async fn send_inner(
         tokio::spawn(connection);
         sender.send_request(request(path_and_query)?).await?
     };
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
+    let (parts, body) = response.into_parts();
+    let body = Limited::new(body, MAX_ANSWER_BYTES)
         .collect()
         .await
         .map_err(|err| match err.downcast::<hyper::Error>() {
@@ -267,8 +266,8 @@ async fn send_inner(
         .to_bytes();
     Ok(Answer {
         protocol: if h2 { "h2" } else { "http/1.1" },
-        status,
-        headers,
+        status: parts.status,
+        headers: parts.headers,
         body,
     })
 }

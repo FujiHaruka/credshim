@@ -9,9 +9,9 @@ use http::{HeaderValue, Response, StatusCode, header};
 use secrecy::SecretString;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use time::macros::format_description;
 use zeroize::Zeroizing;
 
+use crate::eks::utc_timestamp;
 use crate::ledger::ScrubLedger;
 use crate::refusal::xml_escape;
 use crate::resign::{AwsCredentials, SCRUBBED_SECRET, signed_sts_request};
@@ -114,16 +114,19 @@ impl AssumeProvider {
             .ok_or_else(|| CredentialError::NotLoaded(rule.to_string()))?;
         let mut state = slot.state.lock().await;
         let now = SystemTime::now();
+        let refresh_at = now + self.refresh_before.min(slot.role.duration / 2);
+        if let Some(cached) = state
+            .cached
+            .as_ref()
+            .filter(|cached| cached.expiration > refresh_at)
+        {
+            return Ok(cached.clone());
+        }
         let usable = state
             .cached
             .as_ref()
             .filter(|cached| cached.expiration > now)
             .cloned();
-        if let Some(cached) = &usable
-            && cached.expiration > now + self.refresh_before.min(slot.role.duration / 2)
-        {
-            return Ok(cached.clone());
-        }
         let recent_failure = state
             .failed
             .as_ref()
@@ -295,11 +298,7 @@ fn xml_text(text: &str, tag: &str) -> Option<String> {
 }
 
 pub fn answer(dummy: &str, assumed: &Assumed) -> Response<Bytes> {
-    let expiration = OffsetDateTime::from(assumed.expiration)
-        .format(format_description!(
-            "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
-        ))
-        .unwrap_or_default();
+    let expiration = utc_timestamp(assumed.expiration);
     let xml = format!(
         "<AssumeRoleResponse xmlns=\"https://sts.amazonaws.com/doc/{STS_VERSION}/\"><AssumeRoleResult><AssumedRoleUser><AssumedRoleId>{}</AssumedRoleId><Arn>{}</Arn></AssumedRoleUser><Credentials><AccessKeyId>{}</AccessKeyId><SecretAccessKey>{DUMMY_SECRET_ACCESS_KEY}</SecretAccessKey><SessionToken>{DUMMY_SESSION_TOKEN}</SessionToken><Expiration>{expiration}</Expiration></Credentials></AssumeRoleResult><ResponseMetadata><RequestId>credshim</RequestId></ResponseMetadata></AssumeRoleResponse>",
         xml_escape(&assumed.user.id),

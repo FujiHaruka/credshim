@@ -312,7 +312,8 @@ impl Config {
                 Ok(())
             },
         );
-        let aws_topic = match self.aws_rules() {
+        let aws = self.check_aws_keys();
+        let aws_topic = match &aws {
             Err(err)
                 if err
                     .downcast_ref::<credshim_aws::AwsRuleError>()
@@ -322,7 +323,7 @@ impl Config {
             }
             _ => AWS_KEY_TOPIC,
         };
-        note(&mut problems, aws_topic, self.check_aws_keys());
+        note(&mut problems, aws_topic, aws);
         problems
     }
 

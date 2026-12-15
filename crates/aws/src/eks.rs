@@ -160,7 +160,11 @@ pub fn expiration(issued: SystemTime, credentials_expire: Option<SystemTime>) ->
     let expires = credentials_expire.map_or(issued + TOKEN_LIFETIME, |until| {
         until.min(issued + TOKEN_LIFETIME)
     });
-    OffsetDateTime::from(expires)
+    utc_timestamp(expires)
+}
+
+pub(crate) fn utc_timestamp(at: SystemTime) -> String {
+    OffsetDateTime::from(at)
         .format(format_description!(
             "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
         ))
