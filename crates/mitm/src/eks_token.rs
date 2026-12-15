@@ -19,6 +19,7 @@ use crate::proxy::{ProxyBody, full};
 
 pub const EKS_TOKEN_PATH: &str = "/aws/eks/token";
 const DUMMY_HEADER: &str = "x-credshim-aws-access-key-id";
+const ROLE_HEADER: &str = "x-credshim-role-arn";
 const CLUSTER: &str = "cluster";
 const REGION: &str = "region";
 const API_VERSION: &str = "api_version";
@@ -121,6 +122,15 @@ pub async fn fetch_eks_token(
     .await?;
     let body = String::from_utf8_lossy(&answer.body).into_owned();
     if answer.status == StatusCode::OK {
+        if let Some(role_arn) = &request.role_arn {
+            let echoed = answer
+                .headers
+                .get(ROLE_HEADER)
+                .and_then(|value| value.to_str().ok());
+            if echoed != Some(role_arn.as_str()) {
+                return Err(ProbeError::RoleIgnored);
+            }
+        }
         return Ok(EksToken::Issued(SecretString::from(body)));
     }
     Ok(EksToken::Refused {
@@ -277,6 +287,11 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
                 HeaderValue::from_static("application/json"),
             );
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Some(role_arn) = &request.role_arn
+                && let Ok(value) = HeaderValue::from_str(role_arn)
+            {
+                headers.insert(ROLE_HEADER, value);
+            }
             (Outcome::Issued(name), labels, response)
         }
         Err(err) => {

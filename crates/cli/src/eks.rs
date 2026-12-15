@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use credshim_aws::eks::ApiVersion;
-use credshim_mitm::{EksToken, TokenRequest};
+use credshim_mitm::{EksToken, ProbeError, TokenRequest};
 use secrecy::ExposeSecret;
 
 pub const TOPIC: &str = "aws#amazon-eks";
@@ -47,7 +47,14 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
         &request,
         TIMEOUT,
     )
-    .await?;
+    .await;
+    let answer = match answer {
+        Err(err @ ProbeError::RoleIgnored) => bail!(
+            "{err}; restart it: {}",
+            crate::handoff::Handoff::current().restart()
+        ),
+        answer => answer?,
+    };
     match answer {
         EksToken::Issued(credential) => {
             if !is_exec_credential(credential.expose_secret()) {
