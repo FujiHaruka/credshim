@@ -665,9 +665,9 @@ impl Session {
                     labels,
                 )))
             }
-            Decision::Assume(answer) => {
-                Err(Box::new(self.answer_assume_role(aws, parts, answer).await))
-            }
+            Decision::Assume(answer) => Err(Box::new(
+                self.answer_assume_role(services, aws, parts, answer).await,
+            )),
             Decision::Resign(plan) => {
                 let rule = plan.rule.name().to_string();
                 let labels = AwsLabels::new(&plan.labels, None);
@@ -741,6 +741,7 @@ impl Session {
 
     async fn answer_assume_role(
         &self,
+        services: &Services,
         aws: &Aws,
         parts: &http::request::Parts,
         answer: AssumeAnswer<'_>,
@@ -777,12 +778,17 @@ impl Session {
                 )
             }
             Err(err) => {
-                tracing::warn!(%rule, %source, host = %target.host, error = %err, "could not assume the role for AssumeRole");
+                let why = err.to_string();
+                let why = match services.injector.scrubber().scrub(why.as_bytes()) {
+                    Some(clean) => String::from_utf8_lossy(&clean).into_owned(),
+                    None => why,
+                };
+                tracing::warn!(%rule, %source, host = %target.host, error = %why, "could not assume the role for AssumeRole");
                 let (reason, code, outcome) = credential_failure(&err, rule);
                 let response = refuse_aws(
                     code,
                     Topic::Error,
-                    err.to_string(),
+                    why,
                     Format::of(parts, service.as_deref()),
                     refusal_code(reason),
                 );
