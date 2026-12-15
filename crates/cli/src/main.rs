@@ -980,7 +980,7 @@ fn load_aws(
         Arc::new(AssumeProvider::new(
             assumed,
             Arc::new(UpstreamTransport::new(upstream.clone())),
-            SsoOptions::default().refresh_before,
+            credshim_aws::assume::REFRESH_BEFORE,
         ))
     });
     let max_body = config

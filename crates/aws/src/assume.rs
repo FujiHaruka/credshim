@@ -29,6 +29,7 @@ pub const PARAMETERS: [&str; 5] = [
 pub const DUMMY_SECRET_ACCESS_KEY: &str = "credshim-dummy-secret-access-key";
 pub const DUMMY_SESSION_TOKEN: &str = "credshim-dummy-session-token";
 const STS_VERSION: &str = "2011-06-15";
+pub const REFRESH_BEFORE: Duration = Duration::from_secs(16 * 60);
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 const MAX_MESSAGE: usize = 512;
 
@@ -119,7 +120,7 @@ impl AssumeProvider {
             .filter(|cached| cached.expiration > now)
             .cloned();
         if let Some(cached) = &usable
-            && cached.expiration > now + self.refresh_before
+            && cached.expiration > now + self.refresh_before.min(slot.role.duration / 2)
         {
             return Ok(cached.clone());
         }

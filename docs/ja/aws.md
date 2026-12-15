@@ -99,7 +99,7 @@ regions = ["ap-northeast-1"]
 
 ## AssumeRole で引き受けるロール
 
-すでにあるルールから `sts:AssumeRole` で引き受けるロール（Terraform の AWS プロバイダの `assume_role` ブロック、`role_arn` と `source_profile` のあるプロファイル、`aws eks get-token --role-arn`）は、そのロールを書いた `[[aws_assume_role]]` を足す。プロキシは元のルールの本物の認証情報でロールを自分で引き受け、一時的な認証情報をメモリにだけ置き、期限の10分前に取り直す。クライアントには渡さない。
+すでにあるルールから `sts:AssumeRole` で引き受けるロール（Terraform の AWS プロバイダの `assume_role` ブロック、`role_arn` と `source_profile` のあるプロファイル、`aws eks get-token --role-arn`）は、そのロールを書いた `[[aws_assume_role]]` を足す。プロキシは元のルールの本物の認証情報でロールを自分で引き受け、一時的な認証情報をメモリにだけ置き、期限の16分前（`duration_seconds` が32分より短いなら期間の半分が過ぎたとき）に取り直す。Python の SDK や `aws` コマンドのように期限の15分前に取り直すクライアントも、受け取った認証情報をそのまま使い続けられる。本物の値はクライアントに渡さない。
 
 - 元のルールのダミーで署名した、`role_arn` の `sts:AssumeRole` には、AWS へ送らずにプロキシが答える。答えのアクセスキー ID は `[[aws_assume_role]]` の `dummy_access_key_id` で、シークレットアクセスキーとセッショントークンはダミーの値。クライアントがそれで署名したリクエストは、ほかのルールと同じく、ロールの本物の一時的な認証情報で署名し直す。
 - `credshim aws eks get-token --role-arn <role_arn>` で、ロールの認証情報で署名したクラスタ用のトークンを得る（[Amazon EKS](#amazon-eks)）。
@@ -118,11 +118,11 @@ eks_clusters = ["stg-eks"]           # services・regions・operations・limits 
 
 - `role_session_name` は AWS が CloudTrail に残すセッション名。クライアントが送る名前は使わない。どのクライアントも一組の一時的な認証情報を共有するため。
 - SSO のロールから引き受けるのはロールの連鎖で、AWS が1時間までに制限するので、元が `[[aws_sso_role]]` なら `duration_seconds` は既定のままにする。
-- `sts:AssumeRole` の呼び出しは元のルールの呼び出しとして確かめる。元のルールの `services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:AssumeRole` を足す。`[[aws_assume_role]]` 自身の `services`・`regions`・`operations`・`limits`・`eks_clusters` は、そのダミーで署名したリクエストに効く。
+- クライアントが送る `sts:AssumeRole` は元のルールの呼び出しとして確かめる。元のルールの `services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:AssumeRole` を足す。`[[aws_assume_role]]` 自身の `services`・`regions`・`operations`・`limits`・`eks_clusters` は、そのダミーで署名したリクエストと `credshim aws eks get-token --role-arn` に効く。この二つはクライアントの `sts:AssumeRole` なしにロールを引き受けるので、元のルールの制限は効かない。ロールを許すのは `[[aws_assume_role]]` そのもので、ロールを使わせないときはそれを消す。
 - 呼び出しに付けてよいのは `RoleArn`・`RoleSessionName`・`DurationSeconds` だけ。セッションを変えるパラメータ（`Policy`・`PolicyArns`・`Tags`・`TransitiveTagKeys`・`ExternalId`・`SerialNumber`・`TokenCode`・`SourceIdentity`・`ProvidedContexts`）は 403（`assume_role_parameters`）。共有する認証情報はそれに合わせられず、無視すると頼んだより広い権限をクライアントに渡すことになるため。
 - プロキシは `us-east-1` の STS に頼む（`aws-cn` のロールは `cn-north-1`、`aws-us-gov` は `us-gov-west-1`）。ロールの信頼ポリシーが元を許していないなどで STS が断ると、リクエストには STS のコードとメッセージ付きの 403 `CredShimAssumeRoleRefused` を返し、監査ログに `assume_role_refused` を残す。STS につながらないときは 502 `CredShimAssumeRoleUnavailable`（`assume_role_unavailable`）。失敗したあと、プロキシは5秒待ってから STS に頼み直す。
 - 答えた `sts:AssumeRole` はすべて、判定 `assume_role` と `[[aws_assume_role]]` の名前とともに監査ログに残る。
-- `/etc/credshim/keys.env` には `[[aws_assume_role]]` のプロファイルも載るので、クライアントは引き受ける代わりにそのプロファイルでロールを直接使うこともできる。
+- `/etc/credshim/keys.env` には `[[aws_assume_role]]` のプロファイルも載るので、クライアントは引き受ける代わりにそのプロファイルでロールを直接使うこともできる。`[[aws_assume_role]]` もそこでは AWS のルールに数えるので、元のルールが一つでも引き受けるロールを足すと keys.env は `AWS_ACCESS_KEY_ID` を設定しなくなり、[ルールが二つ以上](#静的アクセスキー)のときと同じく `AWS_PROFILE` でプロファイルを選ぶ。
 
 Terraform や `aws` コマンドは変えなくてよい。`AWS_PROFILE` を元のルールのプロファイルにすれば、AWS プロバイダの `assume_role { role_arn = ... }` ブロックや、[Amazon EKS](#amazon-eks) のラッパーを通した `aws eks get-token --role-arn ...` の `exec` はそのまま動く。
 
