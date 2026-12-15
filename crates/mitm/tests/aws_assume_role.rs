@@ -378,6 +378,10 @@ async fn a_role_sts_refuses_is_reported_with_its_reason() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("CredShimAssumeRoleRefused"), "{body}");
     assert!(body.contains("AccessDenied"), "{body}");
+    assert!(
+        body.contains(&format!("(access key {SOURCE_DUMMY})")),
+        "{body}"
+    );
     assert!(body.contains("troubleshooting#error"), "{body}");
     let contents = logs.contents();
     assert!(

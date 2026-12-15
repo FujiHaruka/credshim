@@ -602,7 +602,7 @@ fn assume_role(
         .unwrap_or_default();
     if role_arn.ends_with(DENIED_ROLE_SUFFIX) {
         let xml = format!(
-            "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User: arn:aws:iam::{MOCK_ACCOUNT}:user/credshim is not authorized to perform: sts:AssumeRole on resource: {role_arn}</Message></Error><RequestId>testkit</RequestId></ErrorResponse>"
+            "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User: arn:aws:iam::{MOCK_ACCOUNT}:user/credshim (access key {caller}) is not authorized to perform: sts:AssumeRole on resource: {role_arn}</Message></Error><RequestId>testkit</RequestId></ErrorResponse>"
         );
         return (StatusCode::FORBIDDEN, [("content-type", "text/xml")], xml).into_response();
     }

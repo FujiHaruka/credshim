@@ -753,12 +753,12 @@ impl Session {
             .labels
             .scope
             .as_ref()
-            .map(|scope| scope.service.clone());
+            .map(|scope| scope.service.as_str());
         let _permit = match aws.admit(answer.source) {
             Ok(permit) => permit,
             Err(over) => {
                 tracing::warn!(rule = %source, limit = over.limit, host = %target.host, "AssumeRole exceeds the source rule's limits");
-                let format = Format::of(parts, service.as_deref());
+                let format = Format::of(parts, service);
                 return Relayed::new(
                     Outcome::Limited(source),
                     over_limit(&over, Some((format, "CredShimLimitExceeded"))),
@@ -778,18 +778,14 @@ impl Session {
                 )
             }
             Err(err) => {
-                let why = err.to_string();
-                let why = match services.injector.scrubber().scrub(why.as_bytes()) {
-                    Some(clean) => String::from_utf8_lossy(&clean).into_owned(),
-                    None => why,
-                };
+                let why = scrubbed_text(&services.injector, err.to_string());
                 tracing::warn!(%rule, %source, host = %target.host, error = %why, "could not assume the role for AssumeRole");
                 let (reason, code, outcome) = credential_failure(&err, rule);
                 let response = refuse_aws(
                     code,
                     Topic::Error,
                     why,
-                    Format::of(parts, service.as_deref()),
+                    Format::of(parts, service),
                     refusal_code(reason),
                 );
                 Relayed::new(
@@ -1115,6 +1111,13 @@ fn unscrubbable(target: &VerifiedTarget) -> Response<ProxyBody> {
             target.authority()
         ),
     )
+}
+
+pub(crate) fn scrubbed_text(injector: &Injector, text: String) -> String {
+    match injector.scrubber().scrub(text.as_bytes()) {
+        Some(clean) => String::from_utf8_lossy(&clean).into_owned(),
+        None => text,
+    }
 }
 
 pub(crate) fn credential_failure(

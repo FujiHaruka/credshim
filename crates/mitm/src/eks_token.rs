@@ -13,7 +13,7 @@ use credshim_aws::eks::{self, ApiVersion};
 use crate::audit::{self, AwsLabels, Entry, Outcome};
 use crate::doctor::{self, DOCTOR_HOST, ProbeError};
 use crate::guide::{Topic, over_limit, refuse};
-use crate::intercept::credential_failure;
+use crate::intercept::{credential_failure, scrubbed_text};
 use crate::live::Live;
 use crate::proxy::{ProxyBody, full};
 
@@ -264,8 +264,8 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
     let (credentials, credentials_expire) = match looked_up {
         Ok(found) => found,
         Err(err) => {
-            tracing::warn!(rule = %name, error = %err, "no usable AWS credentials for the EKS token");
-            let why = err.to_string();
+            let why = scrubbed_text(&routing.services.injector, err.to_string());
+            tracing::warn!(rule = %name, error = %why, "no usable AWS credentials for the EKS token");
             let (reason, status, outcome) = credential_failure(&err, name);
             labels.reason = reason.name();
             return (outcome, labels, refuse(status, Topic::Error, why));
