@@ -92,7 +92,7 @@ impl AssumedRole {
         PARTITIONS
             .iter()
             .find(|(name, _)| *name == partition)
-            .map_or("us-east-1", |(_, region)| region)
+            .map_or("us-east-1", |&(_, region)| region)
     }
 
     pub fn sts_host(&self) -> String {

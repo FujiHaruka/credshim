@@ -241,8 +241,18 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
             return (Outcome::Limited(name), labels, over_limit(&over, None));
         }
     };
-    let credentials = match aws.credentials(rule).await {
-        Ok(credentials) => credentials,
+    let looked_up = match rule.assumed_role() {
+        Some(_) => aws
+            .assumed(rule)
+            .await
+            .map(|assumed| (assumed.credentials, Some(assumed.expiration))),
+        None => aws
+            .credentials(rule)
+            .await
+            .map(|credentials| (credentials, None)),
+    };
+    let (credentials, credentials_expire) = match looked_up {
+        Ok(found) => found,
         Err(err) => {
             tracing::warn!(rule = %name, error = %err, "no usable AWS credentials for the EKS token");
             let why = err.to_string();
@@ -259,6 +269,7 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
                 &token,
                 request.api_version,
                 issued,
+                credentials_expire,
             )));
             let headers = response.headers_mut();
             headers.insert(
