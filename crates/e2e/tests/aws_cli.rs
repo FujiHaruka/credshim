@@ -3,9 +3,15 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::sync::Arc;
 
-use credshim_aws::{Aws, AwsCredentials, AwsKeySpec, AwsRule, Signer};
+use std::time::Duration;
+
+use credshim_aws::{
+    AssumeProvider, Aws, AwsAssumeRoleSpec, AwsCredentials, AwsKeySpec, AwsRule, Signer,
+};
 use credshim_core::{Injector, RuleSet, Secrets};
-use credshim_mitm::{CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream};
+use credshim_mitm::{
+    CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream, UpstreamTransport,
+};
 use credshim_testkit::{
     AwsKeys, MockAws, TestCa, capture_logs, fake_secret, install_crypto_provider,
 };
@@ -17,8 +23,11 @@ const BUCKET: &str = "credshim-e2e";
 const STS: &str = "sts.ap-northeast-1.amazonaws.com";
 const DYNAMODB: &str = "dynamodb.ap-northeast-1.amazonaws.com";
 const S3: &str = "credshim-e2e.s3.ap-northeast-1.amazonaws.com";
-const HOSTS: [&str; 3] = [STS, DYNAMODB, S3];
+const GLOBAL_STS: &str = "sts.us-east-1.amazonaws.com";
+const HOSTS: [&str; 4] = [STS, DYNAMODB, S3, GLOBAL_STS];
 const DUMMY: &str = "CREDSHIMAWSE2EDUMMYKEY0001";
+const OWNER_DUMMY: &str = "CREDSHIMAWSE2EOWNERROLE001";
+const OWNER_ARN: &str = "arn:aws:iam::123456789012:role/stg-EKSOwnerRole";
 
 struct Fixture {
     proxy: Proxy,
@@ -59,7 +68,7 @@ impl Fixture {
         .unwrap();
         std::fs::write(
             aws_dir.join("config"),
-            format!("[default]\nregion = {REGION}\noutput = json\ns3 =\n  preferred_transfer_client = classic\n"),
+            format!("[default]\nregion = {REGION}\noutput = json\ns3 =\n  preferred_transfer_client = classic\n\n[profile owner]\nrole_arn = {OWNER_ARN}\nsource_profile = default\nregion = {REGION}\noutput = json\n"),
         )
         .unwrap();
 
@@ -83,7 +92,42 @@ impl Fixture {
             limits: Default::default(),
         };
         tweak(&mut spec);
-        let rules = AwsRule::from_specs(&[spec]).unwrap();
+        let rules = AwsRule::from_sections(
+            &[spec],
+            &[],
+            &[AwsAssumeRoleSpec {
+                name: "owner".into(),
+                dummy_access_key_id: OWNER_DUMMY.into(),
+                source: "aws".into(),
+                role_arn: OWNER_ARN.into(),
+                role_session_name: None,
+                duration_seconds: None,
+                services: None,
+                regions: None,
+                operations: None,
+                eks_clusters: None,
+                limits: Default::default(),
+            }],
+            &[],
+        )
+        .unwrap();
+        let assumed: Vec<_> = rules
+            .iter()
+            .filter_map(|rule| {
+                rule.assumed_role().map(|role| {
+                    (
+                        rule.name().to_string(),
+                        role.clone(),
+                        rule.dummy().to_string(),
+                    )
+                })
+            })
+            .collect();
+        let assume = Arc::new(AssumeProvider::new(
+            assumed,
+            Arc::new(UpstreamTransport::new(upstream.clone())),
+            Duration::from_secs(600),
+        ));
         let mut signer = Signer::default();
         signer.insert(
             "aws",
@@ -97,14 +141,15 @@ impl Fixture {
         );
         let injector = Injector::new(RuleSet::default(), Secrets::new())
             .unwrap()
-            .also_scrub(signer.scrub_pairs());
+            .also_scrub(signer.scrub_pairs())
+            .with_scrub_source(assume.clone());
         let mut config = ProxyConfig::new("127.0.0.1:0".parse().unwrap());
         config.intercept = Some(
             Intercept::new(dev_ca, std::iter::empty::<&str>())
                 .with_domains([credshim_aws::AWS_DOMAIN]),
         );
         config.injector = Arc::new(injector);
-        config.aws = Some(Arc::new(Aws::new(rules, signer)));
+        config.aws = Some(Arc::new(Aws::new(rules, signer).with_assume(assume)));
         let proxy = Proxy::bind(config, upstream).await.unwrap();
         Self {
             proxy,
@@ -158,6 +203,19 @@ impl Fixture {
 
     fn secrets(&self) -> [&str; 2] {
         [&self.real.access_key_id, &self.real.secret_access_key]
+    }
+
+    fn all_secrets(&self) -> Vec<String> {
+        let mut secrets = vec![
+            self.real.access_key_id.clone(),
+            self.real.secret_access_key.clone(),
+        ];
+        for call in self.mock.assume_role_calls() {
+            secrets.push(call.issued.keys.access_key_id);
+            secrets.push(call.issued.keys.secret_access_key);
+            secrets.extend(call.issued.session_token);
+        }
+        secrets
     }
 }
 
@@ -268,6 +326,52 @@ async fn aws_cli_cannot_mint_new_credentials() {
     let session = fixture.aws(&["sts", "get-session-token"]).await;
     assert!(!session.status.success());
     assert!(fixture.mock.requests().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "needs the aws CLI v2; run with `mise exec -- cargo test -p credshim-e2e -- --ignored`"]
+async fn aws_cli_profiles_that_assume_a_configured_role_work_with_only_dummies() {
+    let logs = capture_logs();
+    let fixture = Fixture::new().await;
+
+    let identity = fixture
+        .aws(&["sts", "get-caller-identity", "--profile", "owner"])
+        .await;
+    let stdout = succeeded(&identity);
+    assert!(stdout.contains(OWNER_DUMMY), "{stdout}");
+
+    let calls = fixture.mock.assume_role_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].role_arn, OWNER_ARN);
+    assert_eq!(calls[0].caller, fixture.real.access_key_id);
+    let used_the_role = fixture.mock.requests().into_iter().any(|request| {
+        request
+            .headers
+            .get("x-amz-security-token")
+            .map(|v| v.as_bytes())
+            == calls[0].issued.session_token.as_deref().map(str::as_bytes)
+    });
+    assert!(used_the_role, "no request was signed with the assumed role");
+
+    let assumed = fixture
+        .aws(&[
+            "sts",
+            "assume-role",
+            "--role-arn",
+            OWNER_ARN,
+            "--role-session-name",
+            "e2e",
+        ])
+        .await;
+    let answer = succeeded(&assumed);
+    assert!(answer.contains(OWNER_DUMMY), "{answer}");
+
+    fixture.assert_all_verified();
+    let secrets = fixture.all_secrets();
+    let needles: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    assert_absent(&identity, &needles);
+    assert_absent(&assumed, &needles);
+    logs.assert_absent(&needles);
 }
 
 #[tokio::test]
