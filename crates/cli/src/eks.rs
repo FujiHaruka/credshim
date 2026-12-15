@@ -176,7 +176,8 @@ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
         }
         if let Some(name) = line
             .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|rest| rest.rsplit_once(']'))
+            .map(|(name, _)| name)
         {
             current = Some(name.split_whitespace().collect::<Vec<_>>().join(" "));
             continue;
@@ -242,6 +243,22 @@ mod tests {
         assert_eq!(
             files.value("default", "region").as_deref(),
             Some("eu-west-1")
+        );
+    }
+
+    #[test]
+    fn text_after_a_section_header_does_not_hide_the_section() {
+        let files = AwsFiles {
+            credentials: None,
+            config: Some(
+                "[profile dev]\nregion = eu-west-1\n\n[profile prd]  ; production\naws_access_key_id = CREDSHIMAWSPRD\n"
+                    .into(),
+            ),
+        };
+        assert_eq!(files.value("dev", "aws_access_key_id"), None);
+        assert_eq!(
+            files.value("prd", "aws_access_key_id").as_deref(),
+            Some("CREDSHIMAWSPRD")
         );
     }
 
