@@ -6,7 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use common::{connect, read_head, tls_over};
 use credshim_aws::{Aws, AwsCredentials, AwsKeySpec, AwsRule, Signer};
-use credshim_core::{InjectSpec, Injector, RuleSet, RuleSpec, Secrets};
+use credshim_core::{InjectSpec, Injector, RuleSet, RuleSpec, Secrets, State, Switches};
 use credshim_mitm::{CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream};
 use credshim_testkit::aws::{UNSIGNED_PAYLOAD, client_sign};
 use credshim_testkit::{
@@ -49,6 +49,7 @@ struct Fixture {
     _cluster: MockUpstream,
     real: AwsKeys,
     dummy: AwsKeys,
+    switches: Arc<Switches>,
     _dir: tempfile::TempDir,
 }
 
@@ -58,6 +59,14 @@ impl Fixture {
     }
 
     async fn with_rule(tweak: impl FnOnce(&mut AwsKeySpec)) -> Self {
+        Self::build(tweak, false).await
+    }
+
+    async fn with_takeover() -> Self {
+        Self::build(|_| {}, true).await
+    }
+
+    async fn build(tweak: impl FnOnce(&mut AwsKeySpec), takeover: bool) -> Self {
         install_crypto_provider();
         let upstream_ca = TestCa::new();
         let real = AwsKeys {
@@ -109,20 +118,50 @@ impl Fixture {
             takes_over: None,
         };
         tweak(&mut spec);
-        let rules = AwsRule::from_specs(&[spec]).unwrap();
-        let mut signer = Signer::default();
-        signer.insert(
-            "aws-dev",
-            DUMMY,
+        let mut specs = vec![spec.clone()];
+        if takeover {
+            specs.push(AwsKeySpec {
+                name: "aws-admin".into(),
+                dummy_access_key_id: None,
+                takes_over: Some("aws-dev".into()),
+                off_by_default: true,
+                ..spec
+            });
+        }
+        let rules = AwsRule::from_specs(&specs).unwrap();
+        let credentials = |keys: &AwsKeys| {
             AwsCredentials::new(
-                SecretString::from(real.access_key_id.as_str()),
-                SecretString::from(real.secret_access_key.as_str()),
+                SecretString::from(keys.access_key_id.as_str()),
+                SecretString::from(keys.secret_access_key.as_str()),
                 None,
             )
-            .unwrap(),
-        );
+            .unwrap()
+        };
+        let mut signer = Signer::default();
+        if takeover {
+            let weak = AwsKeys {
+                access_key_id: format!("AKIA{}", fake_secret("weak-akid")),
+                secret_access_key: fake_secret("weak-secret"),
+            };
+            signer.insert("aws-dev", DUMMY, credentials(&weak));
+            signer.insert("aws-admin", DUMMY, credentials(&real));
+        } else {
+            signer.insert("aws-dev", DUMMY, credentials(&real));
+        }
         let scrub = signer.scrub_pairs();
-        let aws = Arc::new(Aws::new(rules, signer).with_max_body(MAX_BODY));
+        let switches = Arc::new(Switches::default());
+        switches.declare(
+            [
+                ("aws-dev".to_string(), State::On),
+                ("aws-admin".to_string(), State::Off),
+            ]
+            .into(),
+        );
+        let aws = Arc::new(
+            Aws::new(rules, signer)
+                .with_max_body(MAX_BODY)
+                .with_switches(switches.clone()),
+        );
 
         let core = RuleSet::new(vec![RuleSpec {
             name: "openai".into(),
@@ -166,6 +205,7 @@ impl Fixture {
             _cluster: cluster,
             real,
             dummy,
+            switches,
             _dir: dir,
         }
     }
@@ -290,6 +330,52 @@ async fn query_protocol_request_signed_with_the_dummy_is_resigned_and_echoes_are
         "{contents}"
     );
     assert!(contents.contains("decision=\"resign\""), "{contents}");
+    logs.assert_absent(&f.secrets());
+}
+
+#[tokio::test]
+async fn a_role_that_takes_over_signs_with_its_own_keys_only_while_it_is_on() {
+    let logs = capture_logs();
+    let f = Fixture::with_takeover().await;
+    let call = || f.query(STS, "sts", "Action=GetCallerIdentity&Version=2011-06-15");
+
+    let (weak, _) = call().await;
+    f.switches
+        .set(
+            "aws-admin",
+            State::On,
+            Some(Duration::from_secs(60)),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+    let (taken_over, body) = call().await;
+    f.switches
+        .set(
+            "aws-admin",
+            State::Off,
+            None,
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+    let (back, _) = call().await;
+
+    assert_ne!(weak, StatusCode::OK);
+    assert_eq!(taken_over, StatusCode::OK, "{}", text(&body));
+    assert_ne!(back, StatusCode::OK);
+    let verdicts: Vec<bool> = f
+        .mock
+        .requests()
+        .iter()
+        .map(|request| request.verdict.is_ok())
+        .collect();
+    assert_eq!(verdicts, [false, true, false]);
+    let contents = logs.contents();
+    assert!(
+        contents.contains("rules=aws-admin decision=\"resign\""),
+        "{contents}"
+    );
     logs.assert_absent(&f.secrets());
 }
 
