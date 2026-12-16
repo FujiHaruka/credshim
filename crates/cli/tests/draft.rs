@@ -265,6 +265,120 @@ async fn an_assumed_role_with_an_unknown_source_points_to_its_docs() {
 }
 
 #[tokio::test]
+async fn a_role_that_takes_over_another_and_rules_off_by_default_are_marked() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_sso_session]]\nname = \"sso\"\nstart_url = \"https://example.awsapps.com/start\"\nregion = \"us-east-1\"\n\n[[aws_sso_role]]\nname = \"prod\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"ReadOnlyAccess\"\n\n[[aws_sso_role]]\nname = \"prod-admin\"\ntakes_over = \"prod\"\noff_by_default = true\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"AdministratorAccess\"\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("  aws_sso_role \"prod-admin\": role AdministratorAccess in account 123456789012 through session \"sso\" -> AWS endpoints only\n")
+            && stdout.contains("      takes over the dummy of \"prod\" while it is on  !! requests with that dummy are signed with this one instead: confirm it should\n")
+            && stdout.contains("      off by default: only the admin's `enable` turns it on, for at most 24h\n"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("off by default").count(), 1, "{stdout}");
+}
+
+#[tokio::test]
+async fn rules_that_share_a_switch_must_agree_on_their_default() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[rule]]\nname = \"github\"\nhost = \"api.github.com\"\nsecret = \"github\"\ndummy = \"ghp_credshim_0123456789abcdefghij\"\ninject = { header = \"authorization\" }\noff_by_default = true\n\n[[ssh_key]]\nname = \"github\"\nsecret = \"ssh-github\"\nusers = [\"git\"]\nhost_keys = [\"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(!checked.status.success());
+    let stderr = text(&checked.stderr);
+    assert!(
+        stderr.contains("share the switch \"github\", so they must agree on off_by_default")
+            && stderr.contains("docs: credshim docs configuration#switches"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
+async fn an_aws_rule_that_returns_secret_values_is_marked() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_key]]\nname = \"config-reader\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\noperations = [\"ssm:GetParameter*\", \"secretsmanager:ListSecrets\", \"kms:Decrypt\"]\n\n[[aws_key]]\nname = \"storage\"\ndummy_access_key_id = \"CREDSHIMAWS9876543210ZYXWVU\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"s3\"]\n\n[[aws_key]]\nname = \"registry\"\ndummy_access_key_id = \"CREDSHIMAWS1111111111ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"ecr\", \"s3\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    let marker = "  !! the response carries the value to the client: confirm the rule needs it\n";
+    assert!(
+        stdout.contains(&format!("      returns secret values through ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath, ssm:GetParameterHistory, kms:Decrypt{marker}")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!(
+            "      returns secret values through ecr:GetAuthorizationToken{marker}"
+        )),
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("returns secret values").count(),
+        2,
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn the_policy_lists_the_rules_without_dummies_or_steps() {
+    let home = tempfile::tempdir().unwrap();
+    let preset = output(home.path(), &["preset", "openai"]).await;
+    let preset = text(&preset.stdout);
+    let dummy = preset
+        .lines()
+        .find_map(|line| line.strip_prefix("dummy = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("the preset names a dummy")
+        .to_string();
+    let config = write_draft(
+        home.path(),
+        &format!(
+            "{preset}\n[[aws_sso_session]]\nname = \"sso\"\nstart_url = \"https://example.awsapps.com/start\"\nregion = \"us-east-1\"\n\n[[aws_sso_role]]\nname = \"dev\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"Developer\"\nservices = [\"s3\", \"sts\"]\noperations = [\"s3:GetObject\", \"sts:GetCallerIdentity\"]\n"
+        ),
+    );
+
+    let policy = output(home.path(), &["config", "policy", &config]).await;
+
+    assert!(policy.status.success(), "{}", text(&policy.stderr));
+    let stdout = text(&policy.stdout);
+    assert!(
+        stdout.starts_with(&format!(
+            "The rules of {config}. They name secrets but hold no secret or dummy value (credshim docs configuration#reading-the-rules).\n\nWhere it lets each real key go:\n"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "  rule \"openai\": secret openai -> https://api.openai.com:443  (openai preset host)\n"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  aws_sso_role \"dev\": role Developer in account 123456789012 through session \"sso\" -> AWS endpoints only\n      services: s3, sts; regions: all; operations: s3:GetObject, sts:GetCallerIdentity; limits: none\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains(&dummy), "{stdout}");
+    assert!(!stdout.contains("CREDSHIMAWS0123456789ABCDEF"), "{stdout}");
+    assert!(!stdout.contains("To apply it"), "{stdout}");
+    assert!(!stdout.contains("secret set"), "{stdout}");
+}
+
+#[tokio::test]
 async fn control_characters_in_a_draft_cannot_redraw_the_destinations() {
     let home = tempfile::tempdir().unwrap();
     for (contents, reason) in [

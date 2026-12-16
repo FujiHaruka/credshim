@@ -324,6 +324,11 @@ impl Config {
             _ => AWS_KEY_TOPIC,
         };
         note(&mut problems, aws_topic, aws);
+        note(
+            &mut problems,
+            crate::switches::TOPIC,
+            crate::switches::defaults(self).map(drop),
+        );
         problems
     }
 
@@ -408,6 +413,10 @@ impl Config {
             Some(path) => Ok(path.clone()),
             None => Ok(config_dir()?.join("oauth-vault.age")),
         }
+    }
+
+    pub fn switches_path(&self) -> anyhow::Result<PathBuf> {
+        Ok(config_dir()?.join(crate::switches::FILE))
     }
 
     pub fn ssh_socket(&self) -> anyhow::Result<PathBuf> {

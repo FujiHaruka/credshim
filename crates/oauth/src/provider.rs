@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use credshim_core::{Binding, BindingError, DEFAULT_PORT, Location, Rule, RuleError, SecretRef};
+use credshim_core::{
+    Binding, BindingError, DEFAULT_PORT, Location, Rule, RuleError, SecretRef, Switch,
+};
 use http::Uri;
 use http::header::AUTHORIZATION;
 use percent_encoding::percent_decode_str;
@@ -23,6 +25,8 @@ pub struct ProviderSpec {
     pub resource_hosts: Vec<String>,
     #[serde(default)]
     pub id_token: IdToken,
+    #[serde(default)]
+    pub off_by_default: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -197,6 +201,7 @@ pub struct Provider {
     pub(crate) access_bindings: Vec<Binding>,
     pub(crate) refresh_bindings: Vec<Binding>,
     resource_hosts: Vec<String>,
+    off_by_default: bool,
 }
 
 impl std::fmt::Debug for Provider {
@@ -289,12 +294,20 @@ impl Provider {
                 .iter()
                 .map(|host| host.to_ascii_lowercase())
                 .collect(),
+            off_by_default: spec.off_by_default,
             name,
         })
     }
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn switch(&self) -> Switch {
+        Switch {
+            name: self.name.clone(),
+            off_by_default: self.off_by_default,
+        }
     }
 
     pub(crate) fn endpoint_kinds(&self) -> impl Iterator<Item = (EndpointKind, &Endpoint)> {
@@ -327,12 +340,15 @@ impl Provider {
             .endpoints()
             .map(|endpoint| endpoint.binding(&self.name, locations.clone()))
             .collect::<Result<_, _>>()?;
-        Ok(Some(Rule::new(
-            format!("oauth.{}", self.name),
-            secret.dummy.clone(),
-            SecretRef::Inline(secret.real.clone()),
-            bindings,
-        )?))
+        Ok(Some(
+            Rule::new(
+                format!("oauth.{}", self.name),
+                secret.dummy.clone(),
+                SecretRef::Inline(secret.real.clone()),
+                bindings,
+            )?
+            .with_switch(self.switch()),
+        ))
     }
 }
 

@@ -30,6 +30,8 @@ pub struct RuleSpec {
     pub limits: Limits,
     pub base_url_prefix: Option<String>,
     pub env: Option<String>,
+    #[serde(default)]
+    pub off_by_default: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -69,6 +71,13 @@ pub struct Rule {
     secret: SecretRef,
     bindings: Vec<Binding>,
     policy: Policy,
+    switch: Switch,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Switch {
+    pub name: String,
+    pub off_by_default: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -199,6 +208,10 @@ impl Rule {
             return Err(RuleError::Unbound(name));
         }
         Ok(Self {
+            switch: Switch {
+                name: name.clone(),
+                off_by_default: false,
+            },
             name,
             dummy,
             secret,
@@ -212,6 +225,11 @@ impl Rule {
         self
     }
 
+    pub fn with_switch(mut self, switch: Switch) -> Self {
+        self.switch = switch;
+        self
+    }
+
     pub fn issued(
         name: String,
         dummy: String,
@@ -219,6 +237,10 @@ impl Rule {
         bindings: Vec<Binding>,
     ) -> Self {
         Self {
+            switch: Switch {
+                name: name.clone(),
+                off_by_default: false,
+            },
             name,
             dummy,
             secret: SecretRef::Inline(secret),
@@ -242,6 +264,7 @@ impl Rule {
             limits,
             base_url_prefix: _,
             env: _,
+            off_by_default,
         } = spec;
         if !is_identifier(&name) {
             return Err(RuleError::InvalidName(name));
@@ -275,7 +298,13 @@ impl Rule {
                 source,
             }
         })?;
-        Ok(Self::new(name, dummy, SecretRef::Named(secret), bindings)?.with_policy(policy))
+        let switch = Switch {
+            name: name.clone(),
+            off_by_default,
+        };
+        Ok(Self::new(name, dummy, SecretRef::Named(secret), bindings)?
+            .with_policy(policy)
+            .with_switch(switch))
     }
 
     pub fn name(&self) -> &str {
@@ -303,6 +332,10 @@ impl Rule {
 
     pub fn policy(&self) -> &Policy {
         &self.policy
+    }
+
+    pub fn switch(&self) -> &Switch {
+        &self.switch
     }
 
     pub fn hosts(&self) -> impl Iterator<Item = &str> {

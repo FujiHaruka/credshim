@@ -43,6 +43,7 @@ limits = { per_minute = 30, per_day = 500 }   # 署名の回数の上限（省�
 ```
 
 - 上限を超えた署名の要求は拒否し、監査ログに `reason="limited"` を残す。
+- スイッチでオフになっている鍵（[スイッチ](configuration.md#スイッチ)）への署名の要求は拒否し、`reason="off"` を残す。どの鍵がオフかは `credshim switches` で見られる。
 - エージェントは接続元の uid を確かめ、`client_uids` に無い接続はすぐに閉じる。`service install` は、新しく作る設定の `client_uids` に `--user` の uid を書く。設定がすでにあれば、足すべき行を表示する。
 - ソケットのディレクトリ `/var/lib/credshim-ssh` は専用ユーザーの所有で、開発ユーザーは書けない。
 - ProxyJump で踏み台を経由するなら、踏み台のホスト鍵の指紋も `host_keys` に入れる。

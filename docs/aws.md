@@ -46,7 +46,8 @@ eks_clusters = ["my-cluster"]                # EKS cluster tokens; none if omitt
 ```
 
 - `services` matches the service name in the signing scope.
-- `operations` is an allowlist of `<service>:<operation>`. A trailing `*` is a prefix match, and `s3:*` is every operation of that service. An operation that is not in the allowlist, and a request whose operation cannot be identified, get a 403 `CredShimOperationNotAllowed` and are not sent to AWS.
+- `operations` is an allowlist of `<service>:<operation>`. A trailing `*` is a prefix match, and `s3:*` is every operation of that service. An operation that is not in the allowlist, and a request whose operation cannot be identified, get a 403 `CredShimOperationNotAllowed` and are not sent to AWS. The message names the operation as an entry for this list (for example `dynamodb:ListTables`).
+- An allowlist that includes operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter*`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others), or a rule without `operations` whose services have them, is marked `!!` by `config check`. Through such an operation the agent gets the value itself, not only its use.
 - To build the allowlist, first use it without `operations` and collect the operation names shown in `operation` in `credshim-svc tail`.
 - When more than one operation matches the same request shape (for example `GetBucketLifecycle` and `GetBucketLifecycleConfiguration`), you must allow both.
 - Exceeding `limits` gives a 429 `CredShimLimitExceeded`.
@@ -97,6 +98,41 @@ regions = ["ap-northeast-1"]
 - When the browser cannot come back to the computer that runs `login` (for example, the admin session is an SSH login from another computer), add `--use-device-code`. `login` then shows a URL and a code that you can approve in a browser anywhere, such as on a phone.
 - Allow only a page that opened in the admin session's browser right after you ran `login` there, or that you opened yourself from the URL that `login` printed. An agent can start a login of its own and open a page that looks the same in the developer user's browser, so never allow a login page that appears in the developer user's browser. With `--use-device-code`, do not approve a device code you do not recognize. See the [threat model](threat-model.md#aws-credentials).
 
+### Switching to a stronger role for a while
+
+Keep the everyday role weak, such as a read-only permission set, and let the admin switch the same dummy key to a stronger permission set for a limited time. Clients keep their profiles and Terraform keeps its pinned profile; only the role that CredShim signs with changes.
+
+```toml
+[[aws_sso_role]]
+name = "prod"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "ReadOnlyAccess"
+
+[[aws_sso_role]]
+name = "prod-admin"
+takes_over = "prod"                  # uses the dummy of "prod" while it is on
+off_by_default = true                # required with takes_over
+session = "sso"
+account_id = "123456789012"
+role_name = "AdministratorAccess"
+```
+
+```sh
+# admin session
+credshim-svc enable prod-admin --for 30m --reason "change the RDS parameter group"
+credshim-svc disable prod-admin      # end it early
+```
+
+- While `prod-admin` is on, requests with the dummy of `prod` are signed with `AdministratorAccess`. When it goes off, or its time runs out, the next request is signed with `ReadOnlyAccess` again. Each role has its own cached credentials.
+- While it is on, the request is checked against the `services`, `regions`, `operations`, and `limits` of `prod-admin`, not those of `prod`, and the audit log names `prod-admin`.
+- A rule with `takes_over` has no `dummy_access_key_id` of its own, must set `off_by_default = true`, and names an `[[aws_key]]` or `[[aws_sso_role]]` that has its own dummy. A rule can be taken over by one rule only. `[[aws_key]]` takes `takes_over` too.
+- If `prod` itself is off, its dummy is refused even while `prod-admin` is on.
+- `credshim aws eks get-token` always signs with `prod`, never with the role that takes over, because a cluster token works outside the proxy for about 15 minutes and would outlive the switch.
+- A denial from the weak role comes from AWS (`AccessDenied`), not from CredShim, so it has no `credshim-error`. When an `AccessDenied` names the read-only role, ask the person to run the `enable` command. `credshim switches` shows whether `prod-admin` is on.
+- Everything else about switches is in [Configuration](configuration.md#switches).
+
 ## Assumed roles
 
 When a role is reached with `sts:AssumeRole` from a rule you already have (a Terraform provider's `assume_role` block, a profile with `role_arn` and `source_profile`, `aws eks get-token --role-arn`), add an `[[aws_assume_role]]` that names the role. The proxy assumes the role itself with the real credentials of the source rule, keeps the temporary credentials only in its memory, and fetches new ones 16 minutes before they expire (halfway through, for a `duration_seconds` under 32 minutes), so a client that refreshes 15 minutes ahead, as the Python SDK and the `aws` command do, gets credentials it keeps. The client never gets the real ones.
@@ -121,6 +157,8 @@ eks_clusters = ["stg-eks"]           # services, regions, operations, and limits
 - An `sts:AssumeRole` a client sends is checked as a call of the source rule: its `services`, `regions`, `operations`, and `limits` apply. With an `operations` list, add `sts:AssumeRole`. The `[[aws_assume_role]]`'s own `services`, `regions`, `operations`, `limits`, and `eks_clusters` apply to the requests signed with its dummy and to `credshim aws eks get-token --role-arn`. Those paths assume the role without a client `sts:AssumeRole`, so the source rule's filters do not gate them: the `[[aws_assume_role]]` itself is what allows the role, and removing it is how to take the role away.
 - The call may carry only `RoleArn`, `RoleSessionName`, and `DurationSeconds`. Parameters that change the session (`Policy`, `PolicyArns`, `Tags`, `TransitiveTagKeys`, `ExternalId`, `SerialNumber`, `TokenCode`, `SourceIdentity`, `ProvidedContexts`) get 403 (`assume_role_parameters`), because the shared credentials cannot follow them, and ignoring them would give the client more than it asked for.
 - The proxy asks STS in `us-east-1` (`cn-north-1` for an `aws-cn` role, `us-gov-west-1` for `aws-us-gov`). When STS refuses, for example because the role's trust policy does not allow the source, the request gets 403 `CredShimAssumeRoleRefused` with STS's code and message, and the audit log says `assume_role_refused`. When STS cannot be reached, it gets 502 `CredShimAssumeRoleUnavailable` (`assume_role_unavailable`). After a failure, the proxy waits 5 seconds before it asks STS again.
+- An `[[aws_assume_role]]` has a switch of its own, and is also off while its source rule is off ([Switches](configuration.md#switches)).
+- The `source` cannot be a rule with `takes_over`. While a rule that takes over the source is on, an `sts:AssumeRole` signed with the source's dummy is still checked against the source rule and the role is assumed with the source's credentials, as with EKS tokens ([Switching to a stronger role for a while](#switching-to-a-stronger-role-for-a-while)).
 - Each answered `sts:AssumeRole` is in the audit log with the decision `assume_role` and the name of the `[[aws_assume_role]]`.
 - `/etc/credshim/keys.env` has a profile for each `[[aws_assume_role]]` too, so a client can also use the role directly with that profile instead of assuming it. An `[[aws_assume_role]]` counts as an AWS rule there, so with one source rule and one assumed role, keys.env no longer sets `AWS_ACCESS_KEY_ID` and clients pick a profile with `AWS_PROFILE`, as with [two or more rules](#static-access-keys).
 

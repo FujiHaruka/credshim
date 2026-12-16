@@ -11,7 +11,7 @@ const OTHER: &str = "CREDSHIMDUMMYAWSKEYBBBBBBBB";
 fn spec(name: &str, dummy: &str) -> AwsKeySpec {
     AwsKeySpec {
         name: name.to_string(),
-        dummy_access_key_id: dummy.to_string(),
+        dummy_access_key_id: Some(dummy.to_string()),
         access_key_id: format!("{name}-akid"),
         secret_access_key: format!("{name}-secret"),
         services: None,
@@ -19,6 +19,8 @@ fn spec(name: &str, dummy: &str) -> AwsKeySpec {
         operations: None,
         eks_clusters: None,
         limits: Default::default(),
+        off_by_default: false,
+        takes_over: None,
     }
 }
 

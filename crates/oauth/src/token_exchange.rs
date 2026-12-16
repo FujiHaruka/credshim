@@ -122,6 +122,10 @@ impl<'a> Exchange<'a> {
         self.provider.name()
     }
 
+    pub fn switch(&self) -> credshim_core::Switch {
+        self.provider.switch()
+    }
+
     pub fn kind(&self) -> EndpointKind {
         self.kind
     }

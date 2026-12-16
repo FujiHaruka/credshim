@@ -73,6 +73,9 @@ pub(crate) fn serve_tls(
                 if req.uri().path() == crate::eks_token::EKS_TOKEN_PATH {
                     return Ok::<_, Infallible>(crate::eks_token::respond(req, &live).await);
                 }
+                if crate::switch_endpoint::is_switch_path(req.uri().path()) {
+                    return Ok::<_, Infallible>(crate::switch_endpoint::respond(&req, &live));
+                }
                 Ok(report(true, req.version()))
             }
         });
@@ -155,15 +158,37 @@ pub(crate) async fn send(
     headers: &[(&'static str, &str)],
     timeout: Duration,
 ) -> Result<Answer, ProbeError> {
+    send_with(
+        http::Method::GET,
+        proxy,
+        ca_pem,
+        ca_label,
+        path_and_query,
+        headers,
+        timeout,
+    )
+    .await
+}
+
+pub(crate) async fn send_with(
+    method: http::Method,
+    proxy: std::net::SocketAddr,
+    ca_pem: &str,
+    ca_label: &str,
+    path_and_query: &str,
+    headers: &[(&'static str, &str)],
+    timeout: Duration,
+) -> Result<Answer, ProbeError> {
     tokio::time::timeout(
         timeout,
-        send_inner(proxy, ca_pem, ca_label, path_and_query, headers),
+        send_inner(method, proxy, ca_pem, ca_label, path_and_query, headers),
     )
     .await
     .map_err(|_| ProbeError::Timeout)?
 }
 
 async fn send_inner(
+    method: http::Method,
     proxy: std::net::SocketAddr,
     ca_pem: &str,
     ca_label: &str,
@@ -235,7 +260,10 @@ async fn send_inner(
     let h2 = tls.get_ref().1.alpn_protocol() == Some(ALPN_H2);
     let io = TokioIo::new(tls);
     let request = |uri: &str| {
-        let mut builder = http::Request::get(uri).header(header::HOST, DOCTOR_HOST);
+        let mut builder = http::Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(header::HOST, DOCTOR_HOST);
         for (name, value) in headers {
             builder = builder.header(*name, *value);
         }

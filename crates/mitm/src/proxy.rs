@@ -31,6 +31,7 @@ use crate::guide::{Guide, Topic, error_chain, refuse};
 use crate::intercept::{Ingress, Intercept, Services, Session};
 use crate::live::{Live, Routing};
 use crate::relay::relay;
+use crate::switchboard::Switchboard;
 use crate::upstream::{ConnectError, Upstream};
 
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
@@ -53,6 +54,7 @@ pub struct ProxyConfig {
     pub base_url_listen: Option<SocketAddr>,
     pub base_urls: BaseUrls,
     pub guide: Guide,
+    pub switchboard: Arc<Switchboard>,
 }
 
 impl ProxyConfig {
@@ -74,6 +76,7 @@ impl ProxyConfig {
             base_url_listen: None,
             base_urls: BaseUrls::default(),
             guide: Guide::default(),
+            switchboard: Arc::default(),
         }
     }
 }
@@ -230,6 +233,7 @@ impl Proxy {
             },
             config.stats.clone(),
             Arc::new(config.guide.clone()),
+            config.switchboard.clone(),
         );
         let reloader = Reloader {
             live: live.clone(),

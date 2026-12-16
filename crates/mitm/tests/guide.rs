@@ -56,6 +56,7 @@ impl Setup {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
+            off_by_default: false,
         }])
         .unwrap();
         let secret = fake_secret("guide");
@@ -242,6 +243,7 @@ async fn a_dummy_over_plain_http_is_refused_with_the_reason() {
             header: Some("authorization".into()),
             ..InjectSpec::default()
         },
+        off_by_default: false,
     }])
     .unwrap();
     let mut secrets = Secrets::new();

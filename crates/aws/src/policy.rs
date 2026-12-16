@@ -48,6 +48,7 @@ pub enum Reason {
     RoleNotAssumable,
     AssumeRoleRefused,
     AssumeRoleUnavailable,
+    SwitchedOff,
 }
 
 impl Reason {
@@ -78,6 +79,7 @@ impl Reason {
             Reason::RoleNotAssumable => "role_not_assumable",
             Reason::AssumeRoleRefused => "assume_role_refused",
             Reason::AssumeRoleUnavailable => "assume_role_unavailable",
+            Reason::SwitchedOff => "off",
         }
     }
 
@@ -122,6 +124,7 @@ impl Reason {
             Reason::AssumeRoleUnavailable => {
                 "the credentials of the aws_assume_role could not be obtained from STS"
             }
+            Reason::SwitchedOff => "the rule is switched off",
         }
     }
 }
@@ -169,9 +172,7 @@ pub fn needs_body(rules: &[AwsRule], host: &str, parts: &Parts) -> bool {
     if operation::unsigned_operation_hosts().any(|prefix| hosts::has_prefix(host, prefix)) {
         return true;
     }
-    rules
-        .iter()
-        .any(|rule| credshim_core::appears_in(rule.dummy(), parts))
+    base_in(rules, parts).is_some()
         && !matches!(
             SigV4Auth::from_headers(&parts.headers),
             Ok(Some(auth)) if auth.scope.service == S3
@@ -184,6 +185,16 @@ pub fn decide<'r>(
     parts: &Parts,
     body: Option<&[u8]>,
 ) -> Decision<'r> {
+    decide_switched(rules, host, parts, body, |_| true)
+}
+
+pub fn decide_switched<'r>(
+    rules: &'r [AwsRule],
+    host: &str,
+    parts: &Parts,
+    body: Option<&[u8]>,
+    is_on: impl Fn(&AwsRule) -> bool,
+) -> Decision<'r> {
     let deny = |rule, reason, labels| {
         Decision::Deny(Denial {
             rule,
@@ -194,15 +205,25 @@ pub fn decide<'r>(
     if let Some(blocked) = hosts::blocked(host) {
         return deny(None, Reason::BlockedHost(blocked), Labels::default());
     }
-    let rule = rules
-        .iter()
-        .find(|rule| credshim_core::appears_in(rule.dummy(), parts));
+    let base = base_in(rules, parts);
     if !hosts::is_aws_host(host) {
-        return match rule {
+        return match base {
             Some(rule) => deny(Some(rule), Reason::NotBound, Labels::default()),
             None => Decision::Pass(Labels::default()),
         };
     }
+    let rule = match base {
+        Some(base) if !is_on(base) => {
+            return deny(Some(base), Reason::SwitchedOff, Labels::default());
+        }
+        Some(base) => Some(
+            rules
+                .iter()
+                .find(|rule| rule.takes_over() == Some(base.name()) && is_on(rule))
+                .unwrap_or(base),
+        ),
+        None => None,
+    };
     let auth = SigV4Auth::from_headers(&parts.headers);
     let encoded = parts
         .headers
@@ -230,8 +251,8 @@ pub fn decide<'r>(
         if op.auth == operation::Auth::None {
             return deny(rule, Reason::UnsignedCredentialOperation, labels);
         }
-        if let Some(rule) = rule {
-            return assume_role(rules, rule, op, host, parts, body, auth, labels);
+        if let Some(base) = base {
+            return assume_role(rules, base, op, host, parts, body, auth, labels);
         }
     }
     let Some(rule) = rule else {
@@ -355,6 +376,13 @@ fn sts_parameters(parts: &Parts, body: Option<&[u8]>) -> Vec<(String, String)> {
         .flat_map(form_urlencoded::parse)
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect()
+}
+
+pub fn base_in<'r>(rules: &'r [AwsRule], parts: &Parts) -> Option<&'r AwsRule> {
+    rules
+        .iter()
+        .filter(|rule| rule.takes_over().is_none())
+        .find(|rule| credshim_core::appears_in(rule.dummy(), parts))
 }
 
 fn s3_payload(parts: &Parts) -> Result<Payload, Reason> {

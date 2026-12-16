@@ -46,7 +46,8 @@ eks_clusters = ["my-cluster"]                # EKS クラスタのトークン�
 ```
 
 - `services` は署名のスコープに入るサービス名で照合する。
-- `operations` は `<サービス>:<操作名>` の許可リスト。末尾の `*` は前方一致で、`s3:*` はそのサービスの全操作。許可リストに無い操作と、操作を特定できないリクエストは `CredShimOperationNotAllowed` の 403 になり、AWS には送らない。
+- `operations` は `<サービス>:<操作名>` の許可リスト。末尾の `*` は前方一致で、`s3:*` はそのサービスの全操作。許可リストに無い操作と、操作を特定できないリクエストは `CredShimOperationNotAllowed` の 403 になり、AWS には送らない。メッセージには、このリストの書き方で操作名が出る（`dynamodb:ListTables` など）。
+- 応答に秘密の値が入る操作（`secretsmanager:GetSecretValue`、`ssm:GetParameter*`、`kms:Decrypt`、`ecr:GetAuthorizationToken` など）を含む許可リストと、そうした操作を持つサービスに届く `operations` の無いルールには、`config check` が `!!` を付ける。こうした操作を通すと、エージェントは使うだけでなく値そのものを手にする。
 - 許可リストを作るには、まず `operations` を書かずに使い、`credshim-svc tail` の `operation` に出る操作名を集めるとよい。
 - 同じ形のリクエストに当てはまる操作が複数あるとき（たとえば `GetBucketLifecycle` と `GetBucketLifecycleConfiguration`）は、その両方を許可する必要がある。
 - `limits` を超えると `CredShimLimitExceeded` の 429。
@@ -97,6 +98,41 @@ regions = ["ap-northeast-1"]
 - ブラウザが `login` を実行しているコンピューターに戻れないとき（管理者のセッションが別のコンピューターからの SSH ログインのときなど）は、`--use-device-code` を付ける。`login` は、スマートフォンなどどこのブラウザでも承認できる URL とコードを表示する。
 - 許可するのは、管理者のセッションで `login` を実行した直後にそのセッションのブラウザに開いたページか、`login` が表示した URL から自分で開いたページだけ。エージェントは自分でログインを始めて、見た目が同じページを開発ユーザーのブラウザに開けるので、開発ユーザーのブラウザに出たログインのページは許可しない。`--use-device-code` では、覚えのないデバイスコードを承認しない。[脅威モデル](threat-model.md#aws-認証情報) を参照。
 
+### しばらく強いロールに切り替える
+
+普段のロールは読み取り専用の許可セットのように弱くしておき、管理者が期限付きで、同じダミーキーを強い許可セットに切り替えられるようにする。クライアントはプロファイルをそのまま使い、プロファイルを固定した Terraform もそのまま動く。変わるのは CredShim が署名に使うロールだけ。
+
+```toml
+[[aws_sso_role]]
+name = "prod"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "ReadOnlyAccess"
+
+[[aws_sso_role]]
+name = "prod-admin"
+takes_over = "prod"                  # オンの間は "prod" のダミーを引き継ぐ
+off_by_default = true                # takes_over には必須
+session = "sso"
+account_id = "123456789012"
+role_name = "AdministratorAccess"
+```
+
+```sh
+# 管理者のセッション
+credshim-svc enable prod-admin --for 30m --reason "RDS のパラメータグループを変える"
+credshim-svc disable prod-admin      # 早めに終える
+```
+
+- `prod-admin` がオンの間、`prod` のダミーのリクエストは `AdministratorAccess` で署名する。オフになるか期限が来ると、次のリクエストから `ReadOnlyAccess` に戻る。ロールごとに認証情報のキャッシュを持つ。
+- オンの間は、`prod` ではなく `prod-admin` の `services`・`regions`・`operations`・`limits` で確かめ、監査ログにも `prod-admin` が残る。
+- `takes_over` を書くルールは自分の `dummy_access_key_id` を持たず、`off_by_default = true` が必須。指す先は、自分のダミーを持つ `[[aws_key]]` か `[[aws_sso_role]]`。1つのルールを引き継げるのは1つのルールだけ。`[[aws_key]]` にも `takes_over` を書ける。
+- `prod` 自体がオフなら、`prod-admin` がオンでも、そのダミーは拒否する。
+- `credshim aws eks get-token` は、引き継ぐロールではなく常に `prod` で署名する。クラスタのトークンはプロキシの外で約15分使えるので、スイッチより長く残ってしまうため。
+- 弱いロールでの拒否は CredShim ではなく AWS が返す（`AccessDenied`）ので、`credshim-error` は付かない。`AccessDenied` が読み取り専用のロールを示していたら、人に `enable` のコマンドを頼む。`prod-admin` がオンかどうかは `credshim switches` で見られる。
+- スイッチのそのほかのことは [設定](configuration.md#スイッチ) にある。
+
 ## AssumeRole で引き受けるロール
 
 すでにあるルールから `sts:AssumeRole` で引き受けるロール（Terraform の AWS プロバイダの `assume_role` ブロック、`role_arn` と `source_profile` のあるプロファイル、`aws eks get-token --role-arn`）は、そのロールを書いた `[[aws_assume_role]]` を足す。プロキシは元のルールの本物の認証情報でロールを自分で引き受け、一時的な認証情報をメモリにだけ置き、期限の16分前（`duration_seconds` が32分より短いなら期間の半分が過ぎたとき）に取り直す。Python の SDK や `aws` コマンドのように期限の15分前に取り直すクライアントも、受け取った認証情報をそのまま使い続けられる。本物の値はクライアントに渡さない。
@@ -121,6 +157,8 @@ eks_clusters = ["stg-eks"]           # services・regions・operations・limits 
 - クライアントが送る `sts:AssumeRole` は元のルールの呼び出しとして確かめる。元のルールの `services`・`regions`・`operations`・`limits` が効く。`operations` を書いているなら `sts:AssumeRole` を足す。`[[aws_assume_role]]` 自身の `services`・`regions`・`operations`・`limits`・`eks_clusters` は、そのダミーで署名したリクエストと `credshim aws eks get-token --role-arn` に効く。この二つはクライアントの `sts:AssumeRole` なしにロールを引き受けるので、元のルールの制限は効かない。ロールを許すのは `[[aws_assume_role]]` そのもので、ロールを使わせないときはそれを消す。
 - 呼び出しに付けてよいのは `RoleArn`・`RoleSessionName`・`DurationSeconds` だけ。セッションを変えるパラメータ（`Policy`・`PolicyArns`・`Tags`・`TransitiveTagKeys`・`ExternalId`・`SerialNumber`・`TokenCode`・`SourceIdentity`・`ProvidedContexts`）は 403（`assume_role_parameters`）。共有する認証情報はそれに合わせられず、無視すると頼んだより広い権限をクライアントに渡すことになるため。
 - プロキシは `us-east-1` の STS に頼む（`aws-cn` のロールは `cn-north-1`、`aws-us-gov` は `us-gov-west-1`）。ロールの信頼ポリシーが元を許していないなどで STS が断ると、リクエストには STS のコードとメッセージ付きの 403 `CredShimAssumeRoleRefused` を返し、監査ログに `assume_role_refused` を残す。STS につながらないときは 502 `CredShimAssumeRoleUnavailable`（`assume_role_unavailable`）。失敗したあと、プロキシは5秒待ってから STS に頼み直す。
+- `[[aws_assume_role]]` は自分のスイッチを持ち、元のルールがオフの間もオフになる（[スイッチ](configuration.md#スイッチ)）。
+- `source` に `takes_over` のあるルールは書けない。元のルールを引き継ぐルールがオンの間も、元のルールのダミーで署名した `sts:AssumeRole` は元のルールで確かめ、元のルールの認証情報でロールを引き受ける。EKS のトークンと同じ（[しばらく強いロールに切り替える](#しばらく強いロールに切り替える)）。
 - 答えた `sts:AssumeRole` はすべて、判定 `assume_role` と `[[aws_assume_role]]` の名前とともに監査ログに残る。
 - `/etc/credshim/keys.env` には `[[aws_assume_role]]` のプロファイルも載るので、クライアントは引き受ける代わりにそのプロファイルでロールを直接使うこともできる。`[[aws_assume_role]]` もそこでは AWS のルールに数えるので、元のルールが一つでも引き受けるロールを足すと keys.env は `AWS_ACCESS_KEY_ID` を設定しなくなり、[ルールが二つ以上](#静的アクセスキー)のときと同じく `AWS_PROFILE` でプロファイルを選ぶ。
 

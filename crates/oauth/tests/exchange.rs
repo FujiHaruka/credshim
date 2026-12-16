@@ -29,6 +29,7 @@ fn spec(name: &str, host: &str) -> ProviderSpec {
         client_auth: Default::default(),
         resource_hosts: vec![format!("api.{host}")],
         id_token: Default::default(),
+        off_by_default: false,
     }
 }
 

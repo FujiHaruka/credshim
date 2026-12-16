@@ -19,6 +19,7 @@ pub const AUDIT_LOG_TOPIC: &str = "configuration#audit-log-and-status";
 pub enum Topic {
     Deny,
     NotAllowed,
+    Off,
     Limited,
     Misdirected,
     Error,
@@ -27,9 +28,10 @@ pub enum Topic {
 }
 
 impl Topic {
-    pub const ALL: [Topic; 7] = [
+    pub const ALL: [Topic; 8] = [
         Topic::Deny,
         Topic::NotAllowed,
+        Topic::Off,
         Topic::Limited,
         Topic::Misdirected,
         Topic::Error,
@@ -41,6 +43,7 @@ impl Topic {
         match self {
             Topic::Deny => "deny",
             Topic::NotAllowed => "not_allowed",
+            Topic::Off => "off",
             Topic::Limited => "limited",
             Topic::Misdirected => "misdirected",
             Topic::Error => "error",
@@ -82,14 +85,40 @@ pub enum Details {
     Command(String),
 }
 
+pub const SWITCH_PLACEHOLDER: &str = "{switch}";
+
 #[derive(Clone, Debug, Default)]
 pub struct Guide {
     details: Details,
+    enable: Option<String>,
 }
 
 impl Guide {
     pub fn new(details: Details) -> Self {
-        Self { details }
+        Self {
+            details,
+            enable: None,
+        }
+    }
+
+    pub fn with_enable(mut self, template: String) -> Self {
+        self.enable = Some(template);
+        self
+    }
+
+    pub(crate) fn switched_off(&self, kind: &str, rule: &str, switch: &str) -> String {
+        let named = if rule == switch {
+            format!("{kind} \"{rule}\" is switched off")
+        } else {
+            format!("{kind} \"{rule}\" is switched off (switch \"{switch}\")")
+        };
+        match &self.enable {
+            Some(template) => format!(
+                "{named}; if the task needs it, ask the person to run: {}",
+                template.replace(SWITCH_PLACEHOLDER, switch)
+            ),
+            None => format!("{named}; if the task needs it, ask the person to turn it on"),
+        }
     }
 
     pub(crate) fn finish(

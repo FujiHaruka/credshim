@@ -43,6 +43,7 @@ sudo $bin service reload
 | `limits` | | Request count limits: `per_minute`, `per_day`, and `concurrent` (requests in progress at the same time). No limit if omitted |
 | `env` | | Environment variable name that carries the dummy in `keys.env`. The name must end in `_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD` |
 | `base_url_prefix` | | Prefix used in [base URL mode](#base-url-mode) |
+| `off_by_default` | | `true` keeps the rule off until the admin turns it on for a while ([Switches](#switches)). Default `false` |
 
 ### How rules apply
 
@@ -67,6 +68,32 @@ The table shows which settings apply on reload and which need a restart. If you 
 | --- | --- |
 | `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
+## Switches
+
+Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_role]]`, and `[[aws_assume_role]]`; the switch has the name of the rule. An `[[aws_assume_role]]` has no `off_by_default` and is on until someone turns it off. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
+
+```sh
+# admin session: turn on a rule that is off by default (at most 24h)
+credshim-svc enable stripe-live --for 30m --reason "refund for ticket 123"
+
+# anyone, including an agent: turn a rule off (at most 30d), or end an enable early
+credshim disable openai --for 2h
+credshim disable stripe-live
+
+# anyone: what is on and off, and until when
+credshim switches
+```
+
+- Only the admin can give access: `enable` talks to the proxy through the status socket, which only the service user can open. `disable` and `switches` work for the developer user and agents too, through the proxy (they need the variables from `/etc/credshim/env`), and can only take access away. A `disable` from them does not shorten an earlier `disable` of the same rule; only the admin can end or shorten it. `enable` needs `[status] socket`, which the configuration that `service install` writes has.
+- A request with the dummy of a rule that is off gets a 403 with `credshim-error: off` and the `enable` command to hand to a person ([`off`](troubleshooting.md#off)). Nothing is sent upstream. The SSH agent refuses to sign, and an OAuth provider that is off also refuses its token and revoke endpoints.
+- When the time runs out, the rule goes back to its default on the next request. The switches are saved in `switches.json` (`/var/lib/credshim/switches.json` in the recommended setup, `~/.config/credshim/switches.json` in the trial setup, also when `--config` names a file elsewhere) and stay across reloads and restarts; a restart does not end them early or extend them.
+- A `--for` is needed whenever the change moves a rule away from its default. Moving it back (`disable` of a rule that is off by default, `enable` of a rule that is on by default) needs none.
+- Turning a switch on or off is written to the audit log with the rule, the new state, the time it ends, who did it (`admin` or `anyone`), and the reason.
+- A `[[rule]]`, an `[[ssh_key]]`, and an AWS rule can share a name; they then share one switch and must agree on `off_by_default`.
+- `credshim config check` marks each rule that is off by default, and marks `!!` an AWS rule that takes over another's dummy.
+- In the trial setup the developer user runs the proxy, so an agent can run `enable` too; switches limit what happens by accident there, not what an agent can do on purpose ([Threat model](threat-model.md#switches)).
+- For AWS, a role that is off by default can take over another rule's dummy while it is on, so that clients use the stronger role without changing profiles ([AWS](aws.md#switching-to-a-stronger-role-for-a-while)).
+
 ## Checking a draft
 
 `credshim config check <file>` checks a config file without reading the secret store, the CA, or file permissions. Anyone can run it on a draft, including the developer user and a coding agent, which cannot read the real config. A draft can hold only the sections to add, such as the output of `credshim preset`.
@@ -77,10 +104,20 @@ credshim config check draft.toml
 ```
 
 - It lists every problem it finds at once, each with the `credshim docs` section to read. An error in the config, from any command, points to the section for the part of the file it is in.
-- When the draft is valid, it prints where it lets each real key go: for each rule, the secret, the destination, and the allowed methods, paths, and limits. An OAuth provider lists its token endpoint, its revoke endpoint, and each resource host, with what each receives. A destination that does not come from a preset is marked `!!`, and so is an AWS key or role that may call `execute-api`, whose endpoints any AWS account can run, or that lists `eks_clusters`, whose tokens work without the proxy; confirm them with the service before applying.
+- When the draft is valid, it prints where it lets each real key go: for each rule, the secret, the destination, and the allowed methods, paths, and limits. An OAuth provider lists its token endpoint, its revoke endpoint, and each resource host, with what each receives. A destination that does not come from a preset is marked `!!`, and so is an AWS key or role that may call `execute-api`, whose endpoints any AWS account can run, or that lists `eks_clusters`, whose tokens work without the proxy, or that can call operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others; a rule without `operations` can call all of those of its services); confirm them with the service before applying.
 - Review the table that your own run prints, on a copy of the draft that its author cannot change, and apply that copy. A table relayed in a message, or a check of a file the author can still edit, does not show what will be applied. Control characters in the output are printed escaped, so a draft cannot redraw the table.
 - It then prints the steps that apply it: the secrets to store, the AWS SSO sessions to log in to, and the reload command. Run them in the admin session. A person types `secret set` and `aws sso login` at a terminal.
 - It cannot see clashes with what is already in the config, such as a rule name used twice. `service reload` checks the whole config before it applies anything and keeps the running config if the check fails.
+
+## Reading the rules
+
+The rules are not secret: they name secrets but hold no secret or dummy value. The developer user and its agents can read them to tell whether a refusal comes from CredShim or from the service, and to work out what a rule would have to allow.
+
+- In the recommended setup, `service install` and `service reload` write `/etc/credshim/policy.txt`, which only the developer user can read. It is the table that `config check` prints, for the config that the reload applies. If the proxy refuses that config at reload (`journalctl -u credshim`, or `/var/lib/credshim/credshim.log` on macOS), it keeps running the previous one, and the file is ahead of it until the next successful reload.
+- In the trial setup, run `credshim config policy ~/.config/credshim/config.toml`.
+- `credshim config policy <file>` prints the same table for any config file, without the steps that `config check` adds.
+
+A refusal names the rule and what the request sent: for an AWS request, the service, region, and operation as an `operations` entry (`<service>:<operation>`). Compare them with the rule in the file. If the rule allows the request, the refusal came from the service, for example IAM. Otherwise, ask the person who runs CredShim to change the rule, with a draft they check with `config check`. Reading the rules does not let anyone change them.
 
 ## Base URL mode
 

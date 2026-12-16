@@ -21,6 +21,7 @@ static OAUTH: LazyLock<OAuth> = LazyLock::new(|| {
         client_auth: Default::default(),
         resource_hosts: vec!["api.example.test".into()],
         id_token: Default::default(),
+        off_by_default: false,
     };
     let provider = Provider::new(spec, Some(SecretString::from("REAL-CLIENT-SECRET"))).unwrap();
     OAuth::new(vec![provider], Vault::in_memory()).unwrap()

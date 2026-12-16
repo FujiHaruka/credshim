@@ -312,7 +312,8 @@ async fn status_socket_reports_rule_names_and_counters_only() {
                     "denied": 1,
                     "not_allowed": 0,
                     "limited": 0,
-                    "failed": 0
+                    "failed": 0,
+                    "off": 0
                 }
             }
         })

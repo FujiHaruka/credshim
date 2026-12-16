@@ -11,6 +11,7 @@ mod leftovers;
 mod preset;
 mod routing;
 mod service;
+mod switches;
 mod tail;
 mod terminal;
 
@@ -31,7 +32,7 @@ use credshim_aws::{
 use credshim_core::{BaseUrls, Rule, RuleSet, ScrubSource, Secrets};
 use credshim_mitm::{
     AUDIT_TARGET, CertificateAuthority, Details, Guide, Proxy, ProxyConfig, Reloader, Stats,
-    Upstream, UpstreamTransport,
+    Switchboard, Upstream, UpstreamTransport,
 };
 use credshim_oauth::{DEFAULT_MAX_BODY, OAuth, Provider, Vault};
 use credshim_secrets::SecretStore;
@@ -86,6 +87,47 @@ enum Command {
         #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
         config: Option<PathBuf>,
     },
+    #[command(
+        about = "Turn a rule on for a while (admin): one that is off by default, or one someone turned off"
+    )]
+    Enable {
+        #[arg(help = "Name of the rule, aws_key, aws_sso_role, ssh_key or oauth provider")]
+        name: String,
+        #[arg(
+            long = "for",
+            value_name = "DURATION",
+            value_parser = switches::parse_duration,
+            help = "How long it stays on, such as 30m or 2h (at most 24h); needed for a rule that is off by default"
+        )]
+        duration: Option<std::time::Duration>,
+        #[arg(long, value_name = "TEXT", help = "Why, for the audit log")]
+        reason: Option<String>,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "Turn a rule off for a while, or end an enable early (anyone; it can only take access away)"
+    )]
+    Disable {
+        #[arg(help = "Name of the rule, aws_key, aws_sso_role, ssh_key or oauth provider")]
+        name: String,
+        #[arg(
+            long = "for",
+            value_name = "DURATION",
+            value_parser = switches::parse_duration,
+            help = "How long it stays off, such as 2h or 1d (at most 30d); needed for a rule that is on by default"
+        )]
+        duration: Option<std::time::Duration>,
+        #[arg(long, value_name = "TEXT", help = "Why, for the audit log")]
+        reason: Option<String>,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(about = "Show which rules are on and off, and until when")]
+    Switches {
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
     #[command(about = "Print a ready-made rule to add to the config; the next steps go to stderr")]
     Preset {
         #[arg(value_parser = clap::builder::PossibleValuesParser::new(
@@ -93,7 +135,9 @@ enum Command {
         ))]
         name: String,
     },
-    #[command(about = "Check a config file, such as a draft, without the secrets or the CA")]
+    #[command(
+        about = "Check a config file, such as a draft, or print its rules, without the secrets or the CA"
+    )]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -218,6 +262,13 @@ enum ConfigCommand {
             value_name = "FILE",
             help = "Config file to check; a draft with only the new sections works"
         )]
+        file: PathBuf,
+    },
+    #[command(
+        about = "Print the rules of a config without any secret or dummy value: where each real key may go and what each rule allows"
+    )]
+    Policy {
+        #[arg(value_name = "FILE", help = "Config file to summarize")]
         file: PathBuf,
     },
 }
@@ -386,8 +437,12 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("ca", "install#2-install-admin-session"),
     ("secret", "configuration#secret-stores"),
     ("status", credshim_mitm::guide::AUDIT_LOG_TOPIC),
+    ("enable", switches::TOPIC),
+    ("disable", switches::TOPIC),
+    ("switches", switches::TOPIC),
     ("preset", "configuration#writing-rules"),
     ("config", draft::TOPIC),
+    ("config policy", draft::POLICY_TOPIC),
     ("env", "install#4-use-it-developer-session"),
     ("doctor", "troubleshooting#credshim-doctor"),
     ("docs", ""),
@@ -518,6 +573,39 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
             secret_list(config.as_deref())
         }
         Command::Status { config } => status(config.as_deref()).await,
+        Command::Enable {
+            name,
+            duration,
+            reason,
+            config,
+        } => {
+            switches::enable(
+                config.as_deref(),
+                &switches::Change {
+                    name: &name,
+                    duration,
+                    reason: reason.as_deref(),
+                },
+            )
+            .await
+        }
+        Command::Disable {
+            name,
+            duration,
+            reason,
+            config,
+        } => {
+            switches::disable(
+                config.as_deref(),
+                &switches::Change {
+                    name: &name,
+                    duration,
+                    reason: reason.as_deref(),
+                },
+            )
+            .await
+        }
+        Command::Switches { config } => switches::list(config.as_deref()).await,
         Command::Preset { name } => {
             let rendered = preset::render(&name).context("unknown preset")?;
             write!(std::io::stdout(), "{rendered}")?;
@@ -532,6 +620,12 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                 "{}",
                 draft::check(&file, &handoff::Handoff::current())?
             )?;
+            Ok(())
+        }
+        Command::Config {
+            command: ConfigCommand::Policy { file },
+        } => {
+            write!(std::io::stdout(), "{}", draft::policy(&file)?)?;
             Ok(())
         }
         Command::Env {
@@ -820,8 +914,12 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     }
 
     let upstream = Upstream::new()?;
-    let mut sources = Sources::new(backend, &config, upstream.clone())?;
+    let switch_defaults = switches::defaults(&config)?;
+    let switchboard = Arc::new(Switchboard::open(Some(config.switches_path()?)));
+    let mut sources =
+        Sources::new(backend, &config, upstream.clone())?.with_switches(switchboard.switches());
     let mut proxy_config = ProxyConfig::new(listen.unwrap_or_else(|| config.listen()));
+    proxy_config.switchboard = switchboard.clone();
     proxy_config.allow_non_loopback = config.listen.allow_non_loopback;
     proxy_config.base_url_listen = config.listen.base_url_addr;
     proxy_config.doctor_ca = sources.ca()?;
@@ -833,7 +931,11 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     let _agent = if config.ssh_keys.is_empty() {
         None
     } else {
-        Some(start_ssh_agent(&config, sources.store()?.as_ref())?)
+        Some(start_ssh_agent(
+            &config,
+            sources.store()?.as_ref(),
+            switchboard.switches(),
+        )?)
     };
     if !config.oauth.is_empty() {
         let oauth = load_oauth(&config, sources.store()?.as_ref())?;
@@ -853,14 +955,23 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     proxy_config.aws = routing.aws;
     proxy_config.scrub = routing.scrub;
     proxy_config.base_urls = routing.base_urls;
-    proxy_config.guide = Guide::new(details(&config, loaded.source.as_deref()));
+    proxy_config.guide = Guide::new(details(&config, loaded.source.as_deref())).with_enable(
+        handoff::Handoff::current().as_service(
+            &format!(
+                "enable {} --for 30m",
+                credshim_mitm::guide::SWITCH_PLACEHOLDER
+            ),
+            loaded.source.as_deref(),
+        ),
+    );
+    switchboard.declare(switch_defaults);
     let _status = config
         .status
         .socket
         .as_deref()
         .map(|path| {
             harden::check_private(path, "status socket")?;
-            credshim_mitm::serve_status(path, proxy_config.stats.clone())
+            credshim_mitm::serve_status(path, proxy_config.stats.clone(), switchboard.clone())
                 .with_context(|| format!("could not open status socket {}", path.display()))
         })
         .transpose()?;
@@ -879,7 +990,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             }
             _ = hangup.recv() => {
                 let reloaded = tokio::task::block_in_place(|| {
-                    reload(config_path, &mut sources, &reloader, &loaded.table)
+                    reload(config_path, &mut sources, &reloader, &loaded.table, &switchboard)
                 });
                 if let Err(err) = reloaded {
                     tracing::error!(error = format!("{err:#}"), "reload failed; keeping the running config");
@@ -895,11 +1006,14 @@ fn reload(
     sources: &mut Sources,
     reloader: &Reloader,
     running: &toml::Table,
+    switchboard: &Switchboard,
 ) -> anyhow::Result<()> {
     let loaded = load_config(config_path)?;
+    let defaults = switches::defaults(&loaded.config)?;
     let routing = sources.build(&loaded.config)?;
     let aws_rules = routing.aws.as_ref().map_or(0, |aws| aws.rules().len());
     reloader.reload(routing)?;
+    switchboard.declare(defaults);
     for section in routing::restart_only_changes(running, &loaded.table) {
         tracing::warn!(
             section,
@@ -1088,6 +1202,7 @@ async fn aws_sso_logout(config_path: Option<&Path>, name: &str) -> anyhow::Resul
 fn start_ssh_agent(
     config: &config::Config,
     store: &dyn SecretStore,
+    switches: Arc<credshim_core::Switches>,
 ) -> anyhow::Result<tokio::task::JoinHandle<()>> {
     let entries = SshRule::from_specs(&config.ssh_keys)?
         .into_iter()
@@ -1104,7 +1219,7 @@ fn start_ssh_agent(
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     let path = config.ssh_socket()?;
-    let mut agent = Agent::new(entries);
+    let mut agent = Agent::new(entries).with_switches(switches);
     if let Some(uids) = &config.ssh.client_uids {
         agent = agent.with_clients(uids.clone());
     }
@@ -1160,6 +1275,7 @@ fn check_state_paths(
     if let Some(path) = &config.audit.path {
         harden::check_private(path, "audit log")?;
     }
+    harden::check_private(&config.switches_path()?, "saved switches")?;
     if !config.ssh_keys.is_empty()
         && let Some(dir) = config.ssh_socket()?.parent()
     {
@@ -1182,6 +1298,7 @@ async fn status(config_path: Option<&Path>) -> anyhow::Result<()> {
     let mut stream = tokio::net::UnixStream::connect(&socket)
         .await
         .with_context(|| format!("could not connect to {}", socket.display()))?;
+    tokio::io::AsyncWriteExt::shutdown(&mut stream).await?;
     let mut body = String::new();
     tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut body).await?;
     write!(std::io::stdout(), "{body}")?;

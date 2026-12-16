@@ -47,6 +47,7 @@ fn rule(name: &str, host: &str, dummy: &str, limits: Limits) -> RuleSpec {
             header: Some("authorization".into()),
             ..InjectSpec::default()
         },
+        off_by_default: false,
     }
 }
 

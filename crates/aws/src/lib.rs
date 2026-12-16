@@ -17,7 +17,7 @@ pub mod sso;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use credshim_core::{Limiter, OverLimit, Permit};
+use credshim_core::{Limiter, OverLimit, Permit, Switch, Switches};
 use http::request::Parts;
 
 pub use assume::{AssumeProvider, Assumed, AssumedUser};
@@ -41,6 +41,7 @@ pub struct Aws {
     assume: Option<Arc<AssumeProvider>>,
     max_body: usize,
     limiter: Arc<Limiter>,
+    switches: Arc<Switches>,
 }
 
 impl Aws {
@@ -52,7 +53,29 @@ impl Aws {
             assume: None,
             max_body: DEFAULT_MAX_BODY,
             limiter: Arc::default(),
+            switches: Arc::default(),
         }
+    }
+
+    pub fn with_switches(mut self, switches: Arc<Switches>) -> Self {
+        self.switches = switches;
+        self
+    }
+
+    pub fn is_on(&self, rule: &AwsRule) -> bool {
+        self.off_switch(rule).is_none()
+    }
+
+    pub fn off_switch<'a>(&'a self, rule: &'a AwsRule) -> Option<&'a Switch> {
+        let source = rule.assumed_role().and_then(|role| {
+            self.rules
+                .iter()
+                .find(|candidate| candidate.name() == role.source)
+        });
+        std::iter::once(rule)
+            .chain(source)
+            .map(AwsRule::switch)
+            .find(|switch| !self.switches.allows(switch))
     }
 
     pub fn with_sso(mut self, sso: Arc<SsoProvider>) -> Self {
@@ -146,14 +169,13 @@ impl Aws {
     }
 
     pub fn rule_with_dummy(&self, dummy: &str) -> Option<&AwsRule> {
-        self.rules.iter().find(|rule| rule.dummy() == dummy)
+        self.rules
+            .iter()
+            .find(|rule| rule.takes_over().is_none() && rule.dummy() == dummy)
     }
 
     pub fn first_dummy_in(&self, parts: &Parts) -> Option<&str> {
-        self.rules
-            .iter()
-            .find(|rule| credshim_core::appears_in(rule.dummy(), parts))
-            .map(AwsRule::name)
+        policy::base_in(&self.rules, parts).map(AwsRule::name)
     }
 
     pub fn needs_body(&self, host: &str, parts: &Parts) -> bool {
@@ -161,6 +183,6 @@ impl Aws {
     }
 
     pub fn decide(&self, host: &str, parts: &Parts, body: Option<&[u8]>) -> Decision<'_> {
-        policy::decide(&self.rules, host, parts, body)
+        policy::decide_switched(&self.rules, host, parts, body, |rule| self.is_on(rule))
     }
 }

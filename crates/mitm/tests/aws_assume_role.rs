@@ -8,6 +8,7 @@ use credshim_aws::eks::ApiVersion;
 use credshim_aws::{
     AssumeProvider, Aws, AwsAssumeRoleSpec, AwsCredentials, AwsKeySpec, AwsRule, Signer,
 };
+use credshim_core::switch::{State, Switches};
 use credshim_core::{Injector, RuleSet, Secrets};
 use credshim_mitm::{
     CertificateAuthority, EksToken, Intercept, Proxy, ProxyConfig, TestingHooks, TokenRequest,
@@ -37,6 +38,7 @@ struct Fixture {
     ca_pem: String,
     mock: MockAws,
     real: AwsKeys,
+    switches: Arc<Switches>,
     _dir: tempfile::TempDir,
 }
 
@@ -85,7 +87,7 @@ impl Fixture {
         let rules = AwsRule::from_sections(
             &[AwsKeySpec {
                 name: "admin".into(),
-                dummy_access_key_id: SOURCE_DUMMY.into(),
+                dummy_access_key_id: Some(SOURCE_DUMMY.into()),
                 access_key_id: "admin-akid".into(),
                 secret_access_key: "admin-secret".into(),
                 services: None,
@@ -93,6 +95,8 @@ impl Fixture {
                 operations: None,
                 eks_clusters: None,
                 limits: Default::default(),
+                off_by_default: false,
+                takes_over: None,
             }],
             &[],
             &[
@@ -142,7 +146,20 @@ impl Fixture {
         );
         config.injector = Arc::new(injector);
         config.doctor_ca = Some(dev_ca.clone());
-        config.aws = Some(Arc::new(Aws::new(rules, signer).with_assume(assume)));
+        let switches = Arc::new(Switches::default());
+        switches.declare(
+            [
+                ("admin".to_string(), State::On),
+                ("owner".to_string(), State::On),
+                ("denied".to_string(), State::On),
+            ]
+            .into(),
+        );
+        config.aws = Some(Arc::new(
+            Aws::new(rules, signer)
+                .with_assume(assume)
+                .with_switches(switches.clone()),
+        ));
         let proxy = Proxy::bind(config, upstream).await.unwrap();
         Self {
             proxy,
@@ -150,6 +167,7 @@ impl Fixture {
             ca_pem,
             mock,
             real,
+            switches,
             _dir: dir,
         }
     }
@@ -440,4 +458,37 @@ async fn an_eks_token_for_a_role_arn_that_is_not_configured_is_not_allowed() {
         "{message}"
     );
     assert!(f.mock.assume_role_calls().is_empty());
+}
+
+#[tokio::test]
+async fn an_assumed_role_is_refused_while_its_source_is_switched_off() {
+    let f = Fixture::new().await;
+    let (status, answer) = f.assume_role(OWNER_ARN, "").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    f.switches
+        .lower(
+            "admin",
+            Some(Duration::from_secs(60)),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+
+    let (status, body) = f
+        .sts(
+            OWNER_DUMMY,
+            Some(credshim_aws::assume::DUMMY_SESSION_TOKEN),
+            "Action=GetCallerIdentity&Version=2011-06-15",
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("CredShimRuleSwitchedOff"), "{body}");
+    assert!(body.contains("(switch \"admin\")"), "{body}");
+
+    let EksToken::Refused { status, message } = f.eks_token(Some(OWNER_ARN)).await else {
+        panic!("a token was issued while the source is off");
+    };
+    assert_eq!(status, 403);
+    assert!(message.contains("(switch \"admin\")"), "{message}");
+    assert_eq!(f.mock.assume_role_calls().len(), 1);
 }

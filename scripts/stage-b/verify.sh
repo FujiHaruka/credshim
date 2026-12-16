@@ -68,6 +68,8 @@ check "service definition $service_file exists" test -f "$service_file"
 check "service definition and its directories are not writable" immutable_path "$service_file"
 check "state directory $state is not listable" cannot_list "$state"
 check "state directory $state is not writable" cannot_create_in "$state"
+check "status socket, which turns rules on, cannot be opened" test ! -w "$state/status.sock"
+check "saved switches are not writable" cannot_write "$state/switches.json"
 for file in config.toml secrets.age secrets.lock secrets.key ca/ca-key.pem oauth-vault.age audit.jsonl; do
   check "cannot read $state/$file" cannot_read "$state/$file"
   check "cannot write $state/$file" cannot_write "$state/$file"
@@ -92,6 +94,16 @@ check "dummy keys file is readable" test -r "$public/keys.env"
 check "dummy keys file is owned by the development user" test "$(owner_of "$public/keys.env" 2>/dev/null)" = "$(id -un)"
 private_to_owner() { (( (8#$(mode_of "$1") & 8#077) == 0 )); }
 check "dummy keys file is not readable by other users" private_to_owner "$public/keys.env"
+check "rules summary is readable" test -r "$public/policy.txt"
+check "rules summary is owned by the development user" test "$(owner_of "$public/policy.txt" 2>/dev/null)" = "$(id -un)"
+check "rules summary is not readable by other users" private_to_owner "$public/policy.txt"
+dummies_absent_from_policy() {
+  local value
+  for value in $(sed -n "s/^[A-Za-z_][A-Za-z0-9_]*=['\"]\{0,1\}\([^'\"]*\).*/\1/p" "$public/keys.env"); do
+    if [[ -n $value ]] && grep -qF -- "$value" "$public/policy.txt"; then return 1; fi
+  done
+}
+check "rules summary holds none of the dummy keys" dummies_absent_from_policy
 keys_absent_from_env() {
   local name
   for name in $(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$public/keys.env"); do
