@@ -95,6 +95,10 @@ If the host has a rule but the app gets a TLS certificate error and no `credshim
 
 403. The destination is right, but the request is outside `allow_methods`, `allow_paths` (`operations` for AWS, and `eks_clusters` for an EKS token from `credshim aws eks get-token`). If it should be allowed, add it to the rule's allowlist.
 
+### `off`
+
+403. The rule is switched off: it is off by default and nobody turned it on, someone ran `credshim disable` on it, or the time of an `enable` ran out. The first line names the rule and gives the `enable` command; if the task needs the rule, hand that command to a person. Do not use another key instead. `credshim switches` shows which rules are on and until when ([Switches](configuration.md#switches)).
+
 ### `limited`
 
 429. A limit in `limits` (`per_minute`, `per_day`, `concurrent`) was exceeded. The first line names the limit and says when to retry, and `Retry-After` gives the same wait in seconds (for `concurrent`, there is none: retry when one of the rule's requests finishes). Retrying before then fails again. Check the counters with `credshim-svc status`.

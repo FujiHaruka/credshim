@@ -88,7 +88,7 @@ impl Fixture {
             &[],
             &[AwsSsoRoleSpec {
                 name: "aws-sso".into(),
-                dummy_access_key_id: DUMMY.into(),
+                dummy_access_key_id: Some(DUMMY.into()),
                 session: SESSION.into(),
                 account_id: "123456789012".into(),
                 role_name: "Developer".into(),
@@ -97,6 +97,8 @@ impl Fixture {
                 operations: None,
                 eks_clusters: None,
                 limits: Default::default(),
+                off_by_default: false,
+                takes_over: None,
             }],
             &sessions,
         )

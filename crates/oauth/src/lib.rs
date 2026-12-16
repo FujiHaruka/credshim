@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use credshim_core::{Rule, TokenResolver};
+use credshim_core::{Rule, Switch, TokenResolver};
 use http::request::Parts;
 
 pub use provider::{
@@ -70,6 +70,10 @@ impl OAuth {
             .iter()
             .filter_map(|provider| provider.client_secret_rule().transpose())
             .collect()
+    }
+
+    pub fn switches(&self) -> impl Iterator<Item = Switch> + '_ {
+        self.providers.iter().map(Provider::switch)
     }
 
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
@@ -144,12 +148,15 @@ impl TokenResolver for OAuth {
             TokenKind::Access => ("access", &provider.access_bindings),
             TokenKind::Refresh => ("refresh", &provider.refresh_bindings),
         };
-        Some(Rule::issued(
-            format!("oauth.{}.{suffix}", provider.name()),
-            dummy.to_string(),
-            issued.real,
-            bindings.clone(),
-        ))
+        Some(
+            Rule::issued(
+                format!("oauth.{}.{suffix}", provider.name()),
+                dummy.to_string(),
+                issued.real,
+                bindings.clone(),
+            )
+            .with_switch(provider.switch()),
+        )
     }
 
     fn generation(&self) -> u64 {
@@ -182,6 +189,7 @@ mod tests {
             client_auth: ClientAuth::default(),
             resource_hosts: Vec::new(),
             id_token: IdToken::default(),
+            off_by_default: false,
         };
         OAuth::new(vec![Provider::new(spec, None).unwrap()], Vault::in_memory()).unwrap()
     }

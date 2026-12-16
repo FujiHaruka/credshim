@@ -15,7 +15,7 @@ pub mod sso;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use credshim_core::{Limiter, OverLimit, Permit};
+use credshim_core::{Limiter, OverLimit, Permit, Switches};
 use http::request::Parts;
 
 pub use auth::{AuthError, Scope, SigV4Auth};
@@ -34,6 +34,7 @@ pub struct Aws {
     sso: Option<Arc<SsoProvider>>,
     max_body: usize,
     limiter: Arc<Limiter>,
+    switches: Arc<Switches>,
 }
 
 impl Aws {
@@ -44,7 +45,19 @@ impl Aws {
             sso: None,
             max_body: DEFAULT_MAX_BODY,
             limiter: Arc::default(),
+            switches: Arc::default(),
         }
+    }
+
+    pub fn with_switches(mut self, switches: Arc<Switches>) -> Self {
+        self.switches = switches;
+        self
+    }
+
+    pub fn is_on(&self, rule: &AwsRule) -> bool {
+        let switch = rule.switch();
+        self.switches
+            .is_on(&switch.name, switch.off_by_default, SystemTime::now())
     }
 
     pub fn with_sso(mut self, sso: Arc<SsoProvider>) -> Self {
@@ -104,14 +117,13 @@ impl Aws {
     }
 
     pub fn rule_with_dummy(&self, dummy: &str) -> Option<&AwsRule> {
-        self.rules.iter().find(|rule| rule.dummy() == dummy)
+        self.rules
+            .iter()
+            .find(|rule| rule.takes_over().is_none() && rule.dummy() == dummy)
     }
 
     pub fn first_dummy_in(&self, parts: &Parts) -> Option<&str> {
-        self.rules
-            .iter()
-            .find(|rule| credshim_core::appears_in(rule.dummy(), parts))
-            .map(AwsRule::name)
+        policy::base_in(&self.rules, parts).map(AwsRule::name)
     }
 
     pub fn needs_body(&self, host: &str, parts: &Parts) -> bool {
@@ -119,6 +131,6 @@ impl Aws {
     }
 
     pub fn decide(&self, host: &str, parts: &Parts, body: Option<&[u8]>) -> Decision<'_> {
-        policy::decide(&self.rules, host, parts, body)
+        policy::decide_switched(&self.rules, host, parts, body, |rule| self.is_on(rule))
     }
 }

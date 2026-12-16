@@ -32,7 +32,7 @@ fn credentials(session_token: Option<&str>) -> AwsCredentials {
 fn rule(edit: impl FnOnce(&mut AwsKeySpec)) -> Result<AwsRule, AwsRuleError> {
     let mut spec = AwsKeySpec {
         name: "dev".into(),
-        dummy_access_key_id: "CREDSHIMDUMMYAWSKEYAAAAAAAA".into(),
+        dummy_access_key_id: Some("CREDSHIMDUMMYAWSKEYAAAAAAAA".into()),
         access_key_id: "dev-akid".into(),
         secret_access_key: "dev-secret".into(),
         services: None,
@@ -40,6 +40,8 @@ fn rule(edit: impl FnOnce(&mut AwsKeySpec)) -> Result<AwsRule, AwsRuleError> {
         operations: None,
         eks_clusters: Some(vec![CLUSTER.into()]),
         limits: Default::default(),
+        off_by_default: false,
+        takes_over: None,
     };
     edit(&mut spec);
     AwsRule::from_specs(&[spec]).map(|mut rules| rules.remove(0))

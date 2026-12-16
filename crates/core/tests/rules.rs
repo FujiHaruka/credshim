@@ -47,6 +47,7 @@ fn spec(name: &str, host: &str, dummy: &str, inject: InjectSpec) -> RuleSpec {
         secret: name.to_string(),
         dummy: dummy.to_string(),
         inject,
+        off_by_default: false,
     }
 }
 

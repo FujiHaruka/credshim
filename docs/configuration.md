@@ -43,6 +43,7 @@ sudo $bin service reload
 | `limits` | | Request count limits: `per_minute`, `per_day`, and `concurrent` (requests in progress at the same time). No limit if omitted |
 | `env` | | Environment variable name that carries the dummy in `keys.env`. The name must end in `_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD` |
 | `base_url_prefix` | | Prefix used in [base URL mode](#base-url-mode) |
+| `off_by_default` | | `true` keeps the rule off until the admin turns it on for a while ([Switches](#switches)). Default `false` |
 
 ### How rules apply
 
@@ -66,6 +67,32 @@ The table shows which settings apply on reload and which need a restart. If you 
 | Applies immediately | Needs a restart (`sudo $bin service install`; connections in progress are closed) |
 | --- | --- |
 | `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
+
+## Switches
+
+Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, and `[[aws_sso_role]]`; the switch has the name of the rule. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
+
+```sh
+# admin session: turn on a rule that is off by default (at most 24h)
+credshim-svc enable stripe-live --for 30m --reason "refund for ticket 123"
+
+# anyone, including an agent: turn a rule off (at most 30d), or end an enable early
+credshim disable openai --for 2h
+credshim disable stripe-live
+
+# anyone: what is on and off, and until when
+credshim switches
+```
+
+- Only the admin can give access: `enable` talks to the proxy through the status socket, which only the service user can open. `disable` and `switches` work for the developer user and agents too, through the proxy (they need the variables from `/etc/credshim/env`), and can only take access away. A `disable` from them does not shorten an earlier `disable` of the same rule; only the admin can end or shorten it. `enable` needs `[status] socket`, which the configuration that `service install` writes has.
+- A request with the dummy of a rule that is off gets a 403 with `credshim-error: off` and the `enable` command to hand to a person ([`off`](troubleshooting.md#off)). Nothing is sent upstream. The SSH agent refuses to sign, and an OAuth provider that is off also refuses its token endpoint.
+- When the time runs out, the rule goes back to its default on the next request. The switches are saved in `switches.json` next to the configuration and stay across reloads and restarts; a restart does not end them early or extend them.
+- A `--for` is needed whenever the change moves a rule away from its default. Moving it back (`disable` of a rule that is off by default, `enable` of a rule that is on by default) needs none.
+- Turning a switch on or off is written to the audit log with the rule, the new state, the time it ends, who did it (`admin` or `anyone`), and the reason.
+- A `[[rule]]`, an `[[ssh_key]]`, and an AWS rule can share a name; they then share one switch and must agree on `off_by_default`.
+- `credshim config check` marks each rule that is off by default, and marks `!!` an AWS rule that takes over another's dummy.
+- In the trial setup the developer user runs the proxy, so an agent can run `enable` too; switches limit what happens by accident there, not what an agent can do on purpose ([Threat model](threat-model.md#switches)).
+- For AWS, a role that is off by default can take over another rule's dummy while it is on, so that clients use the stronger role without changing profiles ([AWS](aws.md#switching-to-a-stronger-role-for-a-while)).
 
 ## Checking a draft
 

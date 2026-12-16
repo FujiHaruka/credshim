@@ -16,7 +16,7 @@ fn session(name: &str, start_url: &str, region: &str) -> SsoSessionSpec {
 fn role(name: &str, dummy: &str) -> AwsSsoRoleSpec {
     AwsSsoRoleSpec {
         name: name.into(),
-        dummy_access_key_id: dummy.into(),
+        dummy_access_key_id: Some(dummy.into()),
         session: "work".into(),
         account_id: "123456789012".into(),
         role_name: "Developer".into(),
@@ -25,6 +25,8 @@ fn role(name: &str, dummy: &str) -> AwsSsoRoleSpec {
         operations: None,
         eks_clusters: None,
         limits: Default::default(),
+        off_by_default: false,
+        takes_over: None,
     }
 }
 
@@ -122,7 +124,7 @@ fn sso_roles_name_a_known_session_an_account_and_a_role() {
 fn static_keys_and_sso_roles_share_one_namespace_and_never_overlap() {
     let key = AwsKeySpec {
         name: "dev".into(),
-        dummy_access_key_id: "CREDSHIMSSODUMMYKEY00001".into(),
+        dummy_access_key_id: Some("CREDSHIMSSODUMMYKEY00001".into()),
         access_key_id: "akid".into(),
         secret_access_key: "secret".into(),
         services: None,
@@ -130,6 +132,8 @@ fn static_keys_and_sso_roles_share_one_namespace_and_never_overlap() {
         operations: None,
         eks_clusters: None,
         limits: Default::default(),
+        off_by_default: false,
+        takes_over: None,
     };
     assert_eq!(
         AwsRule::from_config(

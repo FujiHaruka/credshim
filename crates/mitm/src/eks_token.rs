@@ -180,6 +180,18 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
         );
     };
     let name = rule.name().to_string();
+    if !aws.is_on(rule) {
+        tracing::warn!(rule = %name, cluster = %request.cluster, "EKS token refused: the rule is switched off");
+        labels.reason = Reason::SwitchedOff.name();
+        let why = live
+            .guide()
+            .switched_off("AWS rule", &name, &rule.switch().name);
+        return (
+            Outcome::Off(name),
+            labels,
+            refuse(StatusCode::FORBIDDEN, Topic::Off, why),
+        );
+    }
     if let Err(reason) = eks::check(rule, &request.cluster, &request.region) {
         tracing::warn!(rule = %name, cluster = %request.cluster, region = %request.region, reason = reason.name(), "EKS token refused");
         labels.reason = reason.name();

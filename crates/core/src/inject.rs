@@ -16,6 +16,7 @@ use crate::rule::{Location, Rule, SecretRef};
 use crate::rules::{self, Decision, Destination, Edit, RuleSet};
 use crate::scan;
 use crate::scrub::Scrubber;
+use crate::switch::Switches;
 
 const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -69,6 +70,7 @@ pub enum Verdict {
     Pass,
     Injected(Vec<String>),
     Denied(String),
+    Off { rule: String, switch: String },
     NotAllowed(String),
 }
 
@@ -99,6 +101,7 @@ pub struct Injector {
     scrub_source: Option<Arc<dyn ScrubSource>>,
     scrubber: Mutex<Option<(u64, Arc<Scrubber>)>>,
     limiter: Arc<Limiter>,
+    switches: Arc<Switches>,
 }
 
 impl Injector {
@@ -123,6 +126,7 @@ impl Injector {
             scrub_source: None,
             scrubber: Mutex::default(),
             limiter: Arc::default(),
+            switches: Arc::default(),
         })
     }
 
@@ -148,6 +152,19 @@ impl Injector {
 
     pub fn limiter(&self) -> Arc<Limiter> {
         self.limiter.clone()
+    }
+
+    pub fn with_switches(mut self, switches: Arc<Switches>) -> Self {
+        self.switches = switches;
+        self
+    }
+
+    pub fn is_on(&self, switch: &crate::rule::Switch) -> bool {
+        self.switches.is_on(
+            &switch.name,
+            switch.off_by_default,
+            std::time::SystemTime::now(),
+        )
     }
 
     pub fn rules(&self) -> &RuleSet {
@@ -250,9 +267,14 @@ impl Injector {
 
     pub fn apply(&self, dest: Destination<'_>, parts: &mut Parts) -> Result<Verdict, InjectError> {
         let issued = self.issued_in(parts);
-        match rules::decide(self.rules.rules().iter().chain(&issued), dest, parts) {
+        let is_on = |rule: &Rule| self.is_on(rule.switch());
+        match rules::decide(self.rules.rules().iter().chain(&issued), dest, parts, is_on) {
             Decision::Pass => Ok(Verdict::Pass),
             Decision::Deny(rule) => Ok(Verdict::Denied(rule.name().to_string())),
+            Decision::Off(rule) => Ok(Verdict::Off {
+                rule: rule.name().to_string(),
+                switch: rule.switch().name.clone(),
+            }),
             Decision::NotAllowed(rule) => Ok(Verdict::NotAllowed(rule.name().to_string())),
             Decision::Inject(edits) => {
                 let mut applied: Vec<String> = Vec::new();

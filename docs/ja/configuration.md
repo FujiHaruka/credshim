@@ -43,6 +43,7 @@ sudo $bin service reload
 | `limits` | | 回数の上限。`per_minute`・`per_day`・`concurrent`（同時に処理中のリクエスト数）。省略すると無制限 |
 | `env` | | `keys.env` にダミーを載せる環境変数名。`_KEY`・`_TOKEN`・`_SECRET`・`_PASSWORD` のどれかで終わる名前に限る |
 | `base_url_prefix` | | [base URL モード](#base-url-モード) で使う接頭辞 |
+| `off_by_default` | | `true` にすると、管理者が期限付きでオンにするまでルールはオフのまま（[スイッチ](#スイッチ)）。既定は `false` |
 
 ### ルールの効き方
 
@@ -66,6 +67,32 @@ sudo $bin service reload
 | すぐ反映される | 再起動が要る（`sudo $bin service install`。処理中の接続は切れる） |
 | --- | --- |
 | `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
+
+## スイッチ
+
+どのルールも、設定を書き換えたりリロードしたりせずに、期限付きでオフやオンにできる。対象は `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_role]]` で、スイッチの名前はルールの名前と同じ。`off_by_default = true` のルールは、管理者がオンにするまでオフ。本番のキーや管理者のロールのように、人が決めたときだけ使わせたい鍵に使う。それ以外のルールは、誰かがオフにするまでオン。
+
+```sh
+# 管理者のセッション: 普段はオフのルールをオンにする（最長 24h）
+credshim-svc enable stripe-live --for 30m --reason "チケット 123 の返金"
+
+# 誰でも（エージェントも）: ルールをオフにする（最長 30d）、またはオンを早めに終える
+credshim disable openai --for 2h
+credshim disable stripe-live
+
+# 誰でも: 何がオンでオフか、いつまでか
+credshim switches
+```
+
+- 権限を与えられるのは管理者だけ。`enable` は、専用ユーザーしか開けない状態ソケットを通してプロキシと話す。`disable` と `switches` は開発ユーザーやエージェントからも、プロキシを通して使える（`/etc/credshim/env` の変数が要る）が、権限を取り上げることしかできない。これらの `disable` は、同じルールに先に掛かっている `disable` を短くしない。それを終わらせたり短くしたりできるのは管理者だけ。`enable` には `[status] socket` が要る（`service install` が作る設定には入っている）。
+- オフのルールのダミーを使ったリクエストは、`credshim-error: off` 付きの 403 になり、人に渡す `enable` のコマンドが返る（[`off`](troubleshooting.md#off)）。上流へは何も送らない。SSH エージェントは署名を断り、オフの OAuth プロバイダはトークンエンドポイントへのリクエストも断る。
+- 期限が来ると、次のリクエストからルールは既定の状態に戻る。スイッチは設定と同じディレクトリの `switches.json` に保存され、リロードや再起動をまたいで残る。再起動で早く終わったり延びたりはしない。
+- ルールを既定から動かすときは `--for` が要る。既定に戻すとき（普段はオフのルールの `disable`、普段はオンのルールの `enable`）は要らない。
+- スイッチの切り替えは、ルール、新しい状態、終わる時刻、誰がしたか（`admin` か `anyone`）、理由とともに監査ログに残る。
+- `[[rule]]`・`[[ssh_key]]`・AWS のルールは同じ名前を持てる。その場合は1つのスイッチを共有し、`off_by_default` を揃える必要がある。
+- `credshim config check` は、普段はオフのルールにその旨を示し、ほかのルールのダミーを引き継ぐ AWS のルールに `!!` を付ける。
+- お試し構成ではプロキシを開発ユーザーが動かすので、エージェントも `enable` を実行できる。そこでのスイッチが防ぐのはうっかりした使用で、エージェントが意図して使うことは防がない（[脅威モデル](threat-model.md#スイッチ)）。
+- AWS では、普段はオフのロールが、オンの間だけほかのルールのダミーを引き継げる。クライアントはプロファイルを変えずに強いロールを使える（[AWS](aws.md#しばらく強いロールに切り替える)）。
 
 ## 下書きを確かめる
 

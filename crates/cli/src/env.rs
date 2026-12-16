@@ -64,7 +64,8 @@ pub fn render(config: &Config, ca: &CaFiles<'_>) -> anyhow::Result<String> {
 }
 
 pub fn render_keys(config: &Config, base_urls: &BaseUrls) -> anyhow::Result<String> {
-    let (_, aws_rules) = config.aws_rules()?;
+    let (_, mut aws_rules) = config.aws_rules()?;
+    aws_rules.retain(|rule| rule.takes_over().is_none());
     let mut vars: Vec<(&str, &str)> = Vec::new();
     if let [only] = aws_rules.as_slice() {
         vars.push(("AWS_ACCESS_KEY_ID", only.dummy()));

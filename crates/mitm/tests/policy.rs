@@ -52,6 +52,7 @@ impl Setup {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
+            off_by_default: false,
         }])
         .unwrap();
         let mut secrets = Secrets::new();

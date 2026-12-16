@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use credshim_core::{AUDIT_TARGET, Limiter};
+use credshim_core::{AUDIT_TARGET, Limiter, Switches};
 use ssh_agent_lib::proto::extension::SessionBind;
 use ssh_agent_lib::proto::{Identity, PublicCredential, Request, Response, SignRequest};
 use ssh_agent_lib::ssh_encoding::{Decode, Encode};
@@ -28,6 +28,7 @@ pub struct Agent {
     signers: Vec<SigningKey>,
     clients: Vec<u32>,
     limiter: Limiter,
+    switches: Arc<Switches>,
 }
 
 impl Agent {
@@ -44,7 +45,13 @@ impl Agent {
             signers,
             clients: vec![rustix::process::geteuid().as_raw()],
             limiter: Limiter::default(),
+            switches: Arc::default(),
         }
+    }
+
+    pub fn with_switches(mut self, switches: Arc<Switches>) -> Self {
+        self.switches = switches;
+        self
     }
 
     pub fn with_clients(mut self, uids: Vec<u32>) -> Self {
@@ -165,6 +172,15 @@ impl Agent {
 
     fn sign(&self, connection: &Connection, request: &SignRequest) -> Response {
         let mut decision = connection.decide(&self.keys, request);
+        if let Some(index) = decision.approved() {
+            let switch = self.keys[index].rule.switch();
+            if !self
+                .switches
+                .is_on(&switch.name, switch.off_by_default, SystemTime::now())
+            {
+                decision.refusal = Some(Refusal::Off);
+            }
+        }
         if let Some(index) = decision.approved() {
             let rule = &self.keys[index].rule;
             let admitted = self.limiter.admit(
