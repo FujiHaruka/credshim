@@ -34,6 +34,7 @@ struct Options {
     max_body: usize,
     downstream: Downstream,
     base_url: bool,
+    off_by_default: bool,
 }
 
 impl Options {
@@ -48,6 +49,7 @@ impl Options {
             max_body: 64 * 1024,
             downstream: Downstream::Http1,
             base_url: false,
+            off_by_default: false,
         }
     }
 }
@@ -98,6 +100,7 @@ fn provider(options: &Options) -> Provider {
         },
         resource_hosts: vec![API_HOST.to_string()],
         id_token: Default::default(),
+        off_by_default: options.off_by_default,
     };
     Provider::new(
         spec,
@@ -165,6 +168,7 @@ fn base_url_spec() -> RuleSpec {
             header: Some("x-unused".into()),
             ..InjectSpec::default()
         },
+        off_by_default: false,
     }
 }
 
@@ -418,6 +422,23 @@ async fn code_exchange_hands_the_app_dummies_and_the_api_real_tokens() {
         let reals = f.reals();
         logs.assert_absent(&reals.iter().map(String::as_str).collect::<Vec<_>>());
     }
+}
+
+#[tokio::test]
+async fn a_provider_that_is_switched_off_exchanges_nothing() {
+    let mut options = Options::new(ClientAuthMethod::Post, TokenFormat::Json);
+    options.off_by_default = true;
+    let f = Fixture::new(options).await;
+
+    let response = f
+        .token_request(vec![("grant_type", "client_credentials".to_string())])
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.headers()["credshim-error"], "off");
+    assert!(f.mock.requests().is_empty());
 }
 
 #[tokio::test]

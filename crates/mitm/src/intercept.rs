@@ -396,6 +396,20 @@ impl Session {
             .oauth
             .as_deref()
             .and_then(|oauth| oauth.exchange(&target.host, target.port, &parts));
+        if let Some(exchange) = &exchange {
+            let switch = exchange.switch();
+            if !services.injector.is_on(&switch) {
+                let rule = format!("oauth.{}", exchange.provider());
+                tracing::warn!(%rule, host = %target.host, port = target.port, "OAuth token endpoint refused: the provider is switched off");
+                let why = self.live.guide().switched_off(
+                    "OAuth provider",
+                    exchange.provider(),
+                    &switch.name,
+                );
+                let response = refuse(StatusCode::FORBIDDEN, Topic::Off, why);
+                return Relayed::new(Outcome::Off(rule), response, None);
+            }
+        }
         let mut permit = None;
         let outcome = match inject(target, &services.injector, &mut parts) {
             Ok(Verdict::Pass) => Outcome::Pass,
@@ -435,6 +449,17 @@ impl Session {
                     ),
                 );
                 return Relayed::new(Outcome::NotAllowed(rule), response, None);
+            }
+            Ok(Verdict::Off { rule, switch }) => {
+                tracing::warn!(
+                    %rule,
+                    host = %target.host,
+                    port = target.port,
+                    "dummy credential of a rule that is switched off"
+                );
+                let why = self.live.guide().switched_off("rule", &rule, &switch);
+                let response = refuse(StatusCode::FORBIDDEN, Topic::Off, why);
+                return Relayed::new(Outcome::Off(rule), response, None);
             }
             Ok(Verdict::Denied(rule)) => {
                 tracing::warn!(
@@ -620,6 +645,22 @@ impl Session {
                     .scope
                     .as_ref()
                     .map(|scope| scope.service.as_str());
+                if denial.reason == Reason::SwitchedOff {
+                    let (rule, switch) = denial
+                        .rule
+                        .map(|rule| (rule.name().to_string(), rule.switch().name.clone()))
+                        .unwrap_or_default();
+                    let why = self.live.guide().switched_off("AWS rule", &rule, &switch);
+                    let response = refuse_as_aws(
+                        parts,
+                        service,
+                        StatusCode::FORBIDDEN,
+                        Topic::Off,
+                        why,
+                        "CredShimRuleSwitchedOff",
+                    );
+                    return Err(Box::new(Relayed::new(Outcome::Off(rule), response, labels)));
+                }
                 if denial.reason == Reason::OperationNotAllowed {
                     let rule = rule.unwrap_or_default();
                     let operation = qualified_operation(&denial.labels).unwrap_or_else(|| {

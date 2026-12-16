@@ -73,7 +73,7 @@ impl Fixture {
         .unwrap();
         let mut spec = AwsKeySpec {
             name: "aws".into(),
-            dummy_access_key_id: DUMMY.into(),
+            dummy_access_key_id: Some(DUMMY.into()),
             access_key_id: "aws-access-key-id".into(),
             secret_access_key: "aws-secret-access-key".into(),
             services: None,
@@ -81,6 +81,8 @@ impl Fixture {
             operations: None,
             eks_clusters: None,
             limits: Default::default(),
+            off_by_default: false,
+            takes_over: None,
         };
         tweak(&mut spec);
         let rules = AwsRule::from_specs(&[spec]).unwrap();

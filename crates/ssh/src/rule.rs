@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
-use credshim_core::Limits;
+use credshim_core::{Limits, Switch};
 use serde::Deserialize;
 use ssh_key::{Fingerprint, HashAlg};
 
@@ -14,6 +14,8 @@ pub struct SshKeySpec {
     pub users: Vec<String>,
     #[serde(default)]
     pub limits: Limits,
+    #[serde(default)]
+    pub off_by_default: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -23,6 +25,7 @@ pub struct SshRule {
     host_keys: Vec<Fingerprint>,
     users: Vec<String>,
     limits: Limits,
+    off_by_default: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -106,6 +109,7 @@ impl SshRule {
             host_keys,
             users: spec.users,
             limits: spec.limits,
+            off_by_default: spec.off_by_default,
         })
     }
 
@@ -147,6 +151,13 @@ impl SshRule {
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    pub fn switch(&self) -> Switch {
+        Switch {
+            name: self.name.clone(),
+            off_by_default: self.off_by_default,
+        }
     }
 
     pub fn allows_user(&self, user: &str) -> bool {

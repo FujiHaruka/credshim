@@ -240,6 +240,14 @@ async fn connections_beyond_the_cap_are_closed_and_slots_are_reused() {
 }
 
 fn limited_setup(limits: credshim_core::Limits) -> Setup {
+    switched_setup(limits, false, Arc::default())
+}
+
+fn switched_setup(
+    limits: credshim_core::Limits,
+    off_by_default: bool,
+    switches: Arc<credshim_core::Switches>,
+) -> Setup {
     let dir = tempfile::Builder::new().prefix("cs").tempdir().unwrap();
     let host = HostKey::generate();
     let user = UserKey::generate();
@@ -250,9 +258,10 @@ fn limited_setup(limits: credshim_core::Limits) -> Setup {
         host_keys: vec![host.fingerprint()],
         users: vec!["git".into()],
         limits,
+        off_by_default,
     })
     .unwrap();
-    let agent = Arc::new(Agent::new(vec![(rule, signer)]))
+    let agent = Arc::new(Agent::new(vec![(rule, signer)]).with_switches(switches))
         .bind(&dir.path().join("agent.sock"))
         .unwrap();
     Setup {
@@ -294,6 +303,34 @@ async fn signatures_beyond_a_rule_limit_are_refused_and_audited() {
     );
 }
 
+#[tokio::test]
+async fn a_key_that_is_switched_off_signs_nothing_until_it_is_on() {
+    let logs = credshim_testkit::capture_logs();
+    let switches = Arc::new(credshim_core::Switches::default());
+    switches.declare(std::collections::BTreeMap::from([(
+        "agent".to_string(),
+        credshim_core::State::Off,
+    )]));
+    let setup = switched_setup(Default::default(), true, switches.clone());
+
+    assert_eq!(sign_once(&setup).await, Response::Failure);
+    let contents = logs.contents();
+    assert!(
+        contents.contains("decision=\"deny\" reason=\"off\""),
+        "{contents}"
+    );
+    switches
+        .set(
+            "agent",
+            credshim_core::State::On,
+            Some(std::time::Duration::from_secs(60)),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+    assert!(matches!(sign_once(&setup).await, Response::SignResponse(_)));
+}
+
 #[test]
 fn concurrent_and_zero_limits_are_rejected_for_ssh_keys() {
     let spec = |limits| credshim_ssh::SshKeySpec {
@@ -302,6 +339,7 @@ fn concurrent_and_zero_limits_are_rejected_for_ssh_keys() {
         host_keys: vec!["SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".into()],
         users: vec!["git".into()],
         limits,
+        off_by_default: false,
     };
     assert!(matches!(
         credshim_ssh::SshRule::from_spec(spec(credshim_core::Limits {

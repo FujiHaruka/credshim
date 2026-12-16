@@ -103,6 +103,7 @@ pub fn destinations(config: &Config) -> String {
             listed(rule.allow_paths.as_deref()),
             limits(&rule.limits)
         );
+        switch(&mut out, rule.off_by_default, None);
     }
     for key in &config.aws_keys {
         let _ = writeln!(
@@ -121,6 +122,7 @@ pub fn destinations(config: &Config) -> String {
             &key.limits,
         );
         eks_tokens(&mut out, key.eks_clusters.as_deref());
+        switch(&mut out, key.off_by_default, key.takes_over.as_deref());
     }
     for session in &config.aws_sso_sessions {
         let _ = writeln!(
@@ -147,6 +149,7 @@ pub fn destinations(config: &Config) -> String {
             &role.limits,
         );
         eks_tokens(&mut out, role.eks_clusters.as_deref());
+        switch(&mut out, role.off_by_default, role.takes_over.as_deref());
     }
     for key in &config.ssh_keys {
         let _ = writeln!(
@@ -158,6 +161,7 @@ pub fn destinations(config: &Config) -> String {
             key.host_keys.join(", "),
             origin(preset::preset_for_host_keys(&key.host_keys), "host keys")
         );
+        switch(&mut out, key.off_by_default, None);
     }
     for provider in &config.oauth {
         let (refresh, revoke_receives) = if provider.client_secret.is_some() {
@@ -192,6 +196,7 @@ pub fn destinations(config: &Config) -> String {
                 origin(preset::preset_for_host(host), "host")
             );
         }
+        switch(&mut out, provider.off_by_default, None);
     }
     if out.lines().count() == 1 {
         out.push_str("  nowhere: it names no rules\n");
@@ -239,6 +244,21 @@ fn limits(limits: &Limits) -> String {
         "none".to_string()
     } else {
         set.join(", ")
+    }
+}
+
+fn switch(out: &mut String, off_by_default: bool, takes_over: Option<&str>) {
+    if let Some(target) = takes_over {
+        let _ = writeln!(
+            out,
+            "      takes over the dummy of {target:?} while it is on  !! requests with that dummy are signed with this one instead: confirm it should"
+        );
+    }
+    if off_by_default {
+        let _ = writeln!(
+            out,
+            "      off by default: only the admin's `enable` turns it on, for at most 24h"
+        );
     }
 }
 

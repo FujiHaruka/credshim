@@ -59,6 +59,7 @@ impl Fixture {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
+            off_by_default: false,
         }];
         let base_urls = BaseUrls::from_specs(&specs).unwrap();
         let rules = RuleSet::new(specs).unwrap();

@@ -75,6 +75,7 @@ pub fn rule(name: &str, host_keys: &[String], users: &[&str]) -> SshRule {
         host_keys: host_keys.to_vec(),
         users: users.iter().map(|user| user.to_string()).collect(),
         limits: Default::default(),
+        off_by_default: false,
     })
     .unwrap()
 }

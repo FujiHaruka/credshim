@@ -34,6 +34,7 @@ fn spec(name: &str, host: &str, dummy: &str, prefix: Option<&str>) -> RuleSpec {
             header: Some("authorization".into()),
             ..InjectSpec::default()
         },
+        off_by_default: false,
     }
 }
 

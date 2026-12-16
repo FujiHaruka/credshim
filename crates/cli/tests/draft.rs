@@ -224,6 +224,46 @@ async fn an_aws_rule_that_issues_eks_tokens_is_marked() {
 }
 
 #[tokio::test]
+async fn a_role_that_takes_over_another_and_rules_off_by_default_are_marked() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[aws_sso_session]]\nname = \"sso\"\nstart_url = \"https://example.awsapps.com/start\"\nregion = \"us-east-1\"\n\n[[aws_sso_role]]\nname = \"prod\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"ReadOnlyAccess\"\n\n[[aws_sso_role]]\nname = \"prod-admin\"\ntakes_over = \"prod\"\noff_by_default = true\nsession = \"sso\"\naccount_id = \"123456789012\"\nrole_name = \"AdministratorAccess\"\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("  aws_sso_role \"prod-admin\": role AdministratorAccess in account 123456789012 through session \"sso\" -> AWS endpoints only\n")
+            && stdout.contains("      takes over the dummy of \"prod\" while it is on  !! requests with that dummy are signed with this one instead: confirm it should\n")
+            && stdout.contains("      off by default: only the admin's `enable` turns it on, for at most 24h\n"),
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("off by default").count(), 1, "{stdout}");
+}
+
+#[tokio::test]
+async fn rules_that_share_a_switch_must_agree_on_their_default() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[rule]]\nname = \"github\"\nhost = \"api.github.com\"\nsecret = \"github\"\ndummy = \"ghp_credshim_0123456789abcdefghij\"\ninject = { header = \"authorization\" }\noff_by_default = true\n\n[[ssh_key]]\nname = \"github\"\nsecret = \"ssh-github\"\nusers = [\"git\"]\nhost_keys = [\"SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(!checked.status.success());
+    let stderr = text(&checked.stderr);
+    assert!(
+        stderr.contains("share the switch \"github\", so they must agree on off_by_default")
+            && stderr.contains("docs: credshim docs configuration#switches"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
 async fn an_aws_rule_that_returns_secret_values_is_marked() {
     let home = tempfile::tempdir().unwrap();
     let draft = write_draft(

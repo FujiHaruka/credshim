@@ -34,6 +34,7 @@ impl World {
                 |users| users.iter().map(|u| u.to_string()).collect(),
             ),
             limits: Default::default(),
+            off_by_default: false,
         })
         .unwrap();
         let signer = SigningKey::from_secret(&key.secret).unwrap();

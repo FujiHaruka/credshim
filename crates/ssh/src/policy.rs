@@ -58,6 +58,7 @@ pub enum Refusal {
     KeyMismatch,
     UnsupportedFlags,
     Limited,
+    Off,
 }
 
 impl Refusal {
@@ -75,6 +76,7 @@ impl Refusal {
             Refusal::KeyMismatch => "key_mismatch",
             Refusal::UnsupportedFlags => "unsupported_flags",
             Refusal::Limited => "limited",
+            Refusal::Off => "off",
         }
     }
 }

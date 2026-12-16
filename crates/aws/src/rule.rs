@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
-use credshim_core::Limits;
 use credshim_core::dummy::ISSUED_PREFIXES;
 use credshim_core::rule::{MAX_DUMMY_LEN, MIN_DUMMY_LEN, is_identifier, is_valid_dummy};
+use credshim_core::{Limits, Switch};
 use serde::Deserialize;
 
 use crate::auth::Scope;
@@ -13,7 +13,10 @@ use crate::sso::{SsoSession, SsoSessionError};
 #[serde(deny_unknown_fields)]
 pub struct AwsKeySpec {
     pub name: String,
-    pub dummy_access_key_id: String,
+    pub dummy_access_key_id: Option<String>,
+    pub takes_over: Option<String>,
+    #[serde(default)]
+    pub off_by_default: bool,
     pub access_key_id: String,
     pub secret_access_key: String,
     pub services: Option<Vec<String>>,
@@ -28,7 +31,10 @@ pub struct AwsKeySpec {
 #[serde(deny_unknown_fields)]
 pub struct AwsSsoRoleSpec {
     pub name: String,
-    pub dummy_access_key_id: String,
+    pub dummy_access_key_id: Option<String>,
+    pub takes_over: Option<String>,
+    #[serde(default)]
+    pub off_by_default: bool,
     pub session: String,
     pub account_id: String,
     pub role_name: String,
@@ -66,6 +72,8 @@ pub struct AwsRule {
     operations: Option<Vec<OperationPattern>>,
     eks_clusters: BTreeSet<String>,
     limits: Limits,
+    switch: Switch,
+    takes_over: Option<String>,
 }
 
 struct Filters<'a> {
@@ -74,6 +82,8 @@ struct Filters<'a> {
     operations: Option<&'a [String]>,
     eks_clusters: Option<&'a [String]>,
     limits: Limits,
+    off_by_default: bool,
+    takes_over: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,6 +168,22 @@ pub enum AwsRuleError {
     InvalidEksClusters(String),
     #[error("aws_key {0:?}: limits must be positive")]
     ZeroLimit(String),
+    #[error("aws rule {0:?} needs either dummy_access_key_id or takes_over, not both")]
+    DummyOrTakeover(String),
+    #[error(
+        "aws rule {rule:?}: takes_over names {target:?}, which is not an aws_key or aws_sso_role with its own dummy_access_key_id"
+    )]
+    UnknownTakeover { rule: String, target: String },
+    #[error("aws rule {0:?}: a rule with takes_over must also set off_by_default = true")]
+    TakeoverNotOffByDefault(String),
+    #[error(
+        "aws rules {first:?} and {second:?} both take over {target:?}; a rule can be taken over by one rule only"
+    )]
+    TakenOverTwice {
+        target: String,
+        first: String,
+        second: String,
+    },
     #[error(transparent)]
     Session(#[from] SsoSessionError),
 }
@@ -178,10 +204,36 @@ impl AwsRule {
         roles: &[AwsSsoRoleSpec],
         sessions: &[SsoSession],
     ) -> Result<Vec<Self>, AwsRuleError> {
+        let heads = keys
+            .iter()
+            .map(|spec| {
+                Head::of(
+                    &spec.name,
+                    &spec.dummy_access_key_id,
+                    &spec.takes_over,
+                    spec.off_by_default,
+                )
+            })
+            .chain(roles.iter().map(|spec| {
+                Head::of(
+                    &spec.name,
+                    &spec.dummy_access_key_id,
+                    &spec.takes_over,
+                    spec.off_by_default,
+                )
+            }))
+            .collect::<Vec<_>>();
+        let dummies = resolve_dummies(&heads)?;
         let rules = keys
             .iter()
-            .map(Self::from_spec)
-            .chain(roles.iter().map(|spec| Self::from_role(spec, sessions)))
+            .zip(&dummies)
+            .map(|(spec, dummy)| Self::from_spec(spec, dummy))
+            .chain(
+                roles
+                    .iter()
+                    .zip(&dummies[keys.len()..])
+                    .map(|(spec, dummy)| Self::from_role(spec, dummy, sessions)),
+            )
             .collect::<Result<Vec<_>, _>>()?;
         let mut names = HashSet::new();
         for rule in &rules {
@@ -189,8 +241,12 @@ impl AwsRule {
                 return Err(AwsRuleError::DuplicateName(rule.name.clone()));
             }
         }
-        for (i, a) in rules.iter().enumerate() {
-            if let Some(b) = rules[i + 1..].iter().find(|b| overlaps(&a.dummy, &b.dummy)) {
+        let bases: Vec<&AwsRule> = rules
+            .iter()
+            .filter(|rule| rule.takes_over.is_none())
+            .collect();
+        for (i, a) in bases.iter().enumerate() {
+            if let Some(b) = bases[i + 1..].iter().find(|b| overlaps(&a.dummy, &b.dummy)) {
                 return Err(AwsRuleError::OverlappingDummies(
                     a.name.clone(),
                     b.name.clone(),
@@ -200,7 +256,7 @@ impl AwsRule {
         Ok(rules)
     }
 
-    fn from_spec(spec: &AwsKeySpec) -> Result<Self, AwsRuleError> {
+    fn from_spec(spec: &AwsKeySpec, dummy: &str) -> Result<Self, AwsRuleError> {
         let name = spec.name.clone();
         if !is_identifier(&name) {
             return Err(AwsRuleError::InvalidName(name));
@@ -215,7 +271,7 @@ impl AwsRule {
         }
         Self::build(
             name,
-            &spec.dummy_access_key_id,
+            dummy,
             Source::Static {
                 access_key_id: spec.access_key_id.clone(),
                 secret_access_key: spec.secret_access_key.clone(),
@@ -226,11 +282,17 @@ impl AwsRule {
                 operations: spec.operations.as_deref(),
                 eks_clusters: spec.eks_clusters.as_deref(),
                 limits: spec.limits,
+                off_by_default: spec.off_by_default,
+                takes_over: spec.takes_over.clone(),
             },
         )
     }
 
-    fn from_role(spec: &AwsSsoRoleSpec, sessions: &[SsoSession]) -> Result<Self, AwsRuleError> {
+    fn from_role(
+        spec: &AwsSsoRoleSpec,
+        dummy: &str,
+        sessions: &[SsoSession],
+    ) -> Result<Self, AwsRuleError> {
         let name = spec.name.clone();
         if !is_identifier(&name) {
             return Err(AwsRuleError::InvalidName(name));
@@ -257,7 +319,7 @@ impl AwsRule {
         }
         Self::build(
             name,
-            &spec.dummy_access_key_id,
+            dummy,
             Source::Sso(SsoRole {
                 session: spec.session.clone(),
                 account_id: spec.account_id.clone(),
@@ -269,6 +331,8 @@ impl AwsRule {
                 operations: spec.operations.as_deref(),
                 eks_clusters: spec.eks_clusters.as_deref(),
                 limits: spec.limits,
+                off_by_default: spec.off_by_default,
+                takes_over: spec.takes_over.clone(),
             },
         )
     }
@@ -294,6 +358,11 @@ impl AwsRule {
             return Err(AwsRuleError::ZeroLimit(name));
         }
         Ok(Self {
+            switch: Switch {
+                name: name.clone(),
+                off_by_default: filters.off_by_default,
+            },
+            takes_over: filters.takes_over,
             name,
             dummy: dummy.to_string(),
             source,
@@ -303,6 +372,14 @@ impl AwsRule {
             eks_clusters,
             limits,
         })
+    }
+
+    pub fn switch(&self) -> &Switch {
+        &self.switch
+    }
+
+    pub fn takes_over(&self) -> Option<&str> {
+        self.takes_over.as_deref()
     }
 
     pub fn limits(&self) -> Limits {
@@ -421,6 +498,62 @@ pub fn customer_hosted_reach(services: Option<&[String]>) -> Vec<&'static str> {
                 services.map(|allowed| allowed.iter().any(|allowed| allowed == service)),
                 service,
             )
+        })
+        .collect()
+}
+
+struct Head<'a> {
+    name: &'a str,
+    dummy: Option<&'a str>,
+    takes_over: Option<&'a str>,
+    off_by_default: bool,
+}
+
+impl<'a> Head<'a> {
+    fn of(
+        name: &'a str,
+        dummy: &'a Option<String>,
+        takes_over: &'a Option<String>,
+        off_by_default: bool,
+    ) -> Self {
+        Self {
+            name,
+            dummy: dummy.as_deref(),
+            takes_over: takes_over.as_deref(),
+            off_by_default,
+        }
+    }
+}
+
+fn resolve_dummies(heads: &[Head<'_>]) -> Result<Vec<String>, AwsRuleError> {
+    let mut taken: Vec<(&str, &str)> = Vec::new();
+    heads
+        .iter()
+        .map(|head| match (head.dummy, head.takes_over) {
+            (Some(dummy), None) => Ok(dummy.to_string()),
+            (None, Some(target)) => {
+                if !head.off_by_default {
+                    return Err(AwsRuleError::TakeoverNotOffByDefault(head.name.to_string()));
+                }
+                let dummy = heads
+                    .iter()
+                    .find(|other| other.name == target && other.takes_over.is_none())
+                    .and_then(|other| other.dummy)
+                    .ok_or_else(|| AwsRuleError::UnknownTakeover {
+                        rule: head.name.to_string(),
+                        target: target.to_string(),
+                    })?;
+                if let Some((_, first)) = taken.iter().find(|(seen, _)| *seen == target) {
+                    return Err(AwsRuleError::TakenOverTwice {
+                        target: target.to_string(),
+                        first: (*first).to_string(),
+                        second: head.name.to_string(),
+                    });
+                }
+                taken.push((target, head.name));
+                Ok(dummy.to_string())
+            }
+            _ => Err(AwsRuleError::DummyOrTakeover(head.name.to_string())),
         })
         .collect()
 }

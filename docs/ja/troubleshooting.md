@@ -95,6 +95,10 @@ docs: credshim docs troubleshooting#not_allowed
 
 403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。AWS はメッセージに、操作を `operations` の書き方（`<サービス>:<操作>`）で出す。リクエストを `/etc/credshim/policy.txt` のルールと見比べる（お試し構成では `credshim config policy <設定ファイル>`。[ルールを読む](configuration.md#ルールを読む)）。許可するべきものなら、CredShim を管理する人に、ルールの許可リストへ足すよう頼む。
 
+### `off`
+
+403。ルールがスイッチでオフになっている。普段はオフで誰もオンにしていない、誰かが `credshim disable` した、`enable` の期限が切れた、のどれか。1行目がルールの名前と `enable` のコマンドを示す。作業にそのルールが要るなら、そのコマンドを人に渡す。代わりに別の鍵を使ってはいけない。`credshim switches` で、どのルールがいつまでオンかを見られる（[スイッチ](configuration.md#スイッチ)）。
+
 ### `limited`
 
 429。`limits` の上限（`per_minute`・`per_day`・`concurrent`）を超えた。1行目がどの上限か、いつ再試行できるかを言い、`Retry-After` が同じ待ち時間を秒で返す（`concurrent` には無い。そのルールのリクエストが1つ終われば再試行できる）。それより前に再試行しても同じく止まる。`credshim-svc status` でカウンタを見る。

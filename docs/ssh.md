@@ -43,6 +43,7 @@ limits = { per_minute = 30, per_day = 500 }   # limit on the number of signature
 ```
 
 - It rejects signing requests over the limit and records them in the audit log with `reason="limited"`.
+- It rejects signing requests for a key that is switched off ([Switches](configuration.md#switches)) and records them with `reason="off"`. `credshim switches` shows which keys are off.
 - The agent checks the uid of the connecting client and closes a connection from a uid not in `client_uids` at once. `service install` writes the `--user` uid into `client_uids` when it creates a new config. If the config already exists, it prints the line to add.
 - The socket directory `/var/lib/credshim-ssh` is owned by the service user, and the developer user cannot write to it.
 - If you go through a bastion host with ProxyJump, also add the bastion's host key fingerprint to `host_keys`.

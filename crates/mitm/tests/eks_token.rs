@@ -14,6 +14,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 const DUMMY: &str = "CREDSHIMDUMMYAWSEKSKEY000001";
 const OTHER_DUMMY: &str = "CREDSHIMDUMMYAWSNOEKSKEY0002";
+const OFF_DUMMY: &str = "CREDSHIMDUMMYAWSOFFEKSKEY003";
 const CLUSTER: &str = "ctx-eks-cluster";
 const REGION: &str = "ap-northeast-1";
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,7 +30,7 @@ struct Fixture {
 fn spec(name: &str, dummy: &str, eks_clusters: Option<Vec<String>>) -> AwsKeySpec {
     AwsKeySpec {
         name: name.into(),
-        dummy_access_key_id: dummy.into(),
+        dummy_access_key_id: Some(dummy.into()),
         access_key_id: format!("{name}-akid"),
         secret_access_key: format!("{name}-secret"),
         services: None,
@@ -37,6 +38,8 @@ fn spec(name: &str, dummy: &str, eks_clusters: Option<Vec<String>>) -> AwsKeySpe
         operations: None,
         eks_clusters,
         limits: Default::default(),
+        off_by_default: false,
+        takes_over: None,
     }
 }
 
@@ -52,10 +55,18 @@ impl Fixture {
         let rules = AwsRule::from_specs(&[
             spec("eks", DUMMY, Some(vec![CLUSTER.into()])),
             spec("no-eks", OTHER_DUMMY, None),
+            AwsKeySpec {
+                off_by_default: true,
+                ..spec("eks-off", OFF_DUMMY, Some(vec![CLUSTER.into()]))
+            },
         ])
         .unwrap();
         let mut signer = Signer::default();
-        for (rule, dummy) in [("eks", DUMMY), ("no-eks", OTHER_DUMMY)] {
+        for (rule, dummy) in [
+            ("eks", DUMMY),
+            ("no-eks", OTHER_DUMMY),
+            ("eks-off", OFF_DUMMY),
+        ] {
             signer.insert(
                 rule,
                 dummy,
@@ -227,4 +238,17 @@ async fn plain_http_to_the_token_path_gets_only_the_doctor_report() {
         .unwrap();
     assert!(body.contains("\"credshim\":\"doctor\""), "{body}");
     assert!(!body.contains("k8s-aws-v1."), "{body}");
+}
+
+#[tokio::test]
+async fn a_rule_that_is_switched_off_issues_no_token() {
+    let f = Fixture::new().await;
+
+    let (status, message) = refused(f.token(OFF_DUMMY, CLUSTER, ApiVersion::V1).await);
+
+    assert_eq!(status, 403);
+    assert!(
+        message.contains("switched off") && message.contains("troubleshooting#off"),
+        "{message}"
+    );
 }
