@@ -14,6 +14,7 @@
     <button role="tab" data-tab="refusals" aria-selected="true">Refusals <span class="count" id="refusal-count"></span></button>
     <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
     <button role="tab" data-tab="rules" aria-selected="false">Rules</button>
+    <button role="tab" data-tab="proposals" aria-selected="false">Proposals <span class="count" id="proposal-count"></span></button>
     <button role="tab" data-tab="switches" aria-selected="false">Switches</button>
   </nav>
   <div class="live"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
@@ -60,6 +61,11 @@
     <div class="note">The running proxy's rules: where each real key may go and what each rule allows. They name secrets but hold no secret or dummy value. Lines marked ⚠ are worth a second look.</div>
     <div class="toolbar"><input type="search" id="rule-filter" placeholder="Filter rules"></div>
     <div class="cards" id="rule-cards"></div>
+  </section>
+
+  <section id="tab-proposals" class="tab hidden">
+    <div class="note">Config changes the developer user or an agent handed to the admin with <code>credshim propose</code>. The proxy keeps its own copy, so what is shown here is what the admin applies. This page cannot apply one: the admin runs the command shown, in their own session.</div>
+    <div class="cards" id="proposal-cards"></div>
   </section>
 
   <section id="tab-switches" class="tab hidden">

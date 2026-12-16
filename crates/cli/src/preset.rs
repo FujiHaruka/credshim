@@ -159,24 +159,53 @@ impl SshPreset {
     }
 }
 
+pub fn http_preset(name: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|preset| preset.name == name)
+}
+
+pub fn http_preset_names() -> String {
+    PRESETS
+        .iter()
+        .map(|preset| preset.name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl Preset {
+    pub fn env(&self) -> &'static str {
+        self.env
+    }
+
+    pub fn base_url_prefix(&self) -> &'static str {
+        self.base_url_prefix
+    }
+
     fn render(&self) -> String {
+        self.render_as(self.name, Some(self.env), self.base_url_prefix)
+            .0
+    }
+
+    pub fn render_as(
+        &self,
+        name: &str,
+        env: Option<&str>,
+        base_url_prefix: &str,
+    ) -> (String, String) {
         let dummy = dummy::generate(self.dummy_prefix);
         let extra_hosts = if self.extra_hosts.is_empty() {
             String::new()
         } else {
             format!("extra_hosts = [{}]\n", quoted(self.extra_hosts))
         };
-        format!(
-            "[[rule]]\nname = \"{name}\"\nhost = \"{host}\"\n{extra_hosts}secret = \"{name}\"\ndummy = \"{dummy}\"\nenv = \"{env}\"\ninject = {inject}\nallow_methods = {allow_methods}\nallow_paths = {allow_paths}\nbase_url_prefix = \"{base_url_prefix}\"\n",
-            env = self.env,
-            name = self.name,
+        let env = env.map_or_else(String::new, |env| format!("env = \"{env}\"\n"));
+        let text = format!(
+            "[[rule]]\nname = \"{name}\"\nhost = \"{host}\"\n{extra_hosts}secret = \"{name}\"\ndummy = \"{dummy}\"\n{env}inject = {inject}\nallow_methods = {allow_methods}\nallow_paths = {allow_paths}\nbase_url_prefix = \"{base_url_prefix}\"\n",
             host = self.host,
             inject = self.inject,
             allow_methods = self.allow_methods,
             allow_paths = self.allow_paths,
-            base_url_prefix = self.base_url_prefix,
-        )
+        );
+        (text, dummy)
     }
 }
 

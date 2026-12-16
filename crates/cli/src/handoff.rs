@@ -32,6 +32,18 @@ impl Handoff {
         command
     }
 
+    pub fn as_admin(&self, args: &str) -> String {
+        if self.installed {
+            format!("sudo {} {args}", shell_word(service::INSTALLED))
+        } else {
+            format!("{} {args}", shell_word(&self.exe.display().to_string()))
+        }
+    }
+
+    pub fn installed(&self) -> bool {
+        self.installed
+    }
+
     pub fn reload(&self) -> String {
         if self.installed {
             format!("sudo {} service reload", shell_word(service::INSTALLED))

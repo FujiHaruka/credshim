@@ -1,4 +1,5 @@
 mod browser;
+mod changes;
 mod config;
 mod dashboard;
 mod docs;
@@ -10,6 +11,8 @@ mod handoff;
 mod harden;
 mod leftovers;
 mod preset;
+mod request;
+mod review;
 mod routing;
 mod service;
 mod switches;
@@ -126,6 +129,76 @@ enum Command {
     },
     #[command(about = "Show which rules are on and off, and until when")]
     Switches {
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "Add a rule from a preset with a new key, without the admin (developer user); it is in use at once"
+    )]
+    Add {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(
+            preset::PRESETS.iter().map(|preset| preset.name)
+        ))]
+        preset: String,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Name of the rule and its secret (default: the preset's); it must be new"
+        )]
+        name: Option<String>,
+        #[arg(
+            long = "from-env-file",
+            value_name = "FILE",
+            help = "Take the key from this .env file instead of the terminal, mark it as seen, and put the dummy in its place"
+        )]
+        from: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "VARIABLE",
+            requires = "from",
+            help = "Variable that holds the key in the file (default: the preset's, such as OPENAI_API_KEY)"
+        )]
+        var: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "View socket of the proxy, instead of $CREDSHIM_VIEW_SOCKET or [view] socket"
+        )]
+        socket: Option<PathBuf>,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "Hand a config change to the admin for review (developer user and agents); the proxy keeps a copy that cannot change"
+    )]
+    Propose {
+        #[arg(
+            value_name = "FILE",
+            help = "Draft with the sections to add, or to replace by name: [[rule]], [[oauth]], [[ssh_key]] and the AWS ones"
+        )]
+        file: PathBuf,
+        #[arg(long, value_name = "TEXT", help = "Why, for the admin")]
+        note: Option<String>,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "View socket of the proxy, instead of $CREDSHIM_VIEW_SOCKET or [view] socket"
+        )]
+        socket: Option<PathBuf>,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "List the proposals, or show one and apply it: asks for its new secrets, writes the config and reloads (admin, with sudo)"
+    )]
+    Review {
+        #[arg(
+            value_name = "ID",
+            help = "Proposal to show and apply (default: list them)"
+        )]
+        id: Option<String>,
+        #[arg(long, requires = "id", help = "Drop the proposal without applying it")]
+        reject: bool,
         #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
         config: Option<PathBuf>,
     },
@@ -463,6 +536,9 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("disable", switches::TOPIC),
     ("switches", switches::TOPIC),
     ("preset", "configuration#writing-rules"),
+    ("add", changes::ADD_TOPIC),
+    ("propose", changes::PROPOSE_TOPIC),
+    ("review", review::TOPIC),
     ("config", draft::TOPIC),
     ("config policy", draft::POLICY_TOPIC),
     ("env", "install#4-use-it-developer-session"),
@@ -629,6 +705,33 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
             .await
         }
         Command::Switches { config } => switches::list(config.as_deref()).await,
+        Command::Add {
+            preset,
+            name,
+            from,
+            var,
+            socket,
+            config,
+        } => {
+            request::add(request::Add {
+                preset: &preset,
+                name: name.as_deref(),
+                from: from.as_deref(),
+                var: var.as_deref(),
+                socket,
+                config,
+            })
+            .await
+        }
+        Command::Propose {
+            file,
+            note,
+            socket,
+            config,
+        } => request::propose(&file, note.as_deref(), socket, config).await,
+        Command::Review { id, reject, config } => {
+            review::run(id.as_deref(), reject, config.as_deref())
+        }
         Command::Preset { name } => {
             let rendered = preset::render(&name).context("unknown preset")?;
             write!(std::io::stdout(), "{rendered}")?;
@@ -658,7 +761,7 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
             keys,
         } => {
             if keys {
-                print_keys(config.as_deref())
+                print_keys(config.as_deref()).await
             } else {
                 print_env(config.as_deref(), ca_cert, bundle)
             }
@@ -790,7 +893,19 @@ fn load_env_config(config_path: Option<&Path>) -> anyhow::Result<(config::Config
     Ok((config, base_urls))
 }
 
-fn print_keys(config_path: Option<&Path>) -> anyhow::Result<()> {
+async fn print_keys(config_path: Option<&Path>) -> anyhow::Result<()> {
+    if config_path.is_none()
+        && load_config(None)?.source.is_none()
+        && let Some(socket) =
+            std::env::var_os(dashboard::SOCKET_VARIABLE).filter(|value| !value.is_empty())
+    {
+        write!(
+            std::io::stdout(),
+            "{}",
+            request::keys(Path::new(&socket)).await?
+        )?;
+        return Ok(());
+    }
     let (config, base_urls) = load_env_config(config_path)?;
     write!(
         std::io::stdout(),
@@ -877,9 +992,21 @@ fn details(config: &config::Config, source: Option<&Path>) -> Details {
 
 fn preset_steps(name: &str, rendered: &str) -> anyhow::Result<String> {
     let (config, table) = config::parse(rendered).map_err(|problem| problem.error)?;
-    let mut steps = vec![
-        "Add it to the config (credshim docs configuration#writing-rules); `credshim config check <file>` checks a draft that has it.".to_string(),
-    ];
+    let mut steps = Vec::new();
+    if preset::http_preset(name).is_some() {
+        steps.push(format!(
+            "Or skip these steps: `credshim add {name}` adds it as it is, with a new key typed at a terminal, without the admin (credshim docs {}).",
+            changes::ADD_TOPIC
+        ));
+    }
+    steps.push(format!(
+        "Hand it to the admin: `credshim propose <file>` with a draft that has it; they apply it with `{}` (credshim docs {}).",
+        handoff::Handoff::current().as_admin("review <id>"),
+        changes::PROPOSE_TOPIC
+    ));
+    steps.push(
+        "Or add it to the config by hand (credshim docs configuration#writing-rules); `credshim config check <file>` checks a draft that has it.".to_string(),
+    );
     if name == preset::AWS_SSO_PRESET {
         steps.push(
             "Replace start_url, region, account_id and role_name with your organization's."
@@ -1012,6 +1139,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                 .with_context(|| format!("could not open status socket {}", path.display()))
         })
         .transpose()?;
+    let (reload_requests, mut reload_queue) = tokio::sync::mpsc::channel::<changes::ReloadReply>(4);
     let view = config
         .view
         .socket
@@ -1022,15 +1150,23 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             if let Some(dir) = path.parent() {
                 harden::check_private_dir(dir, "directory holding the view socket")?;
             }
-            let view = Arc::new(
-                credshim_mitm::View::new(
-                    proxy_config.stats.clone(),
-                    switchboard.clone(),
-                    config.audit.path.clone(),
-                )
-                .with_clients(config.view.client_uids.clone().unwrap_or_default()),
-            );
-            view.set_policy(draft::policy_json(&config));
+            let mut view = credshim_mitm::View::new(
+                proxy_config.stats.clone(),
+                switchboard.clone(),
+                config.audit.path.clone(),
+            )
+            .with_clients(config.view.client_uids.clone().unwrap_or_default());
+            if let Some(source) = &loaded.source {
+                view = view.with_changes(Arc::new(changes::Daemon::new(
+                    source.clone(),
+                    reload_requests.clone(),
+                )));
+            }
+            let view = Arc::new(view);
+            view.set_policy(draft::policy_json(
+                &config,
+                &policy_marks(loaded.source.as_deref()),
+            ));
             let server = credshim_mitm::serve_view(path, view.clone())
                 .with_context(|| format!("could not open view socket {}", path.display()))?;
             anyhow::Ok((view, server))
@@ -1064,6 +1200,22 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                     tracing::error!(error = format!("{err:#}"), "reload failed; keeping the running config");
                 }
             }
+            Some(reply) = reload_queue.recv() => {
+                let reloaded = tokio::task::block_in_place(|| {
+                    reload(
+                        config_path,
+                        &mut sources,
+                        &reloader,
+                        &loaded.table,
+                        &switchboard,
+                        view.as_ref().map(|(view, _)| view.as_ref()),
+                    )
+                });
+                if let Err(err) = &reloaded {
+                    tracing::error!(error = format!("{err:#}"), "reload failed; keeping the running config");
+                }
+                let _ = reply.send(reloaded.map_err(|err| format!("{err:#}")));
+            }
         }
     }
     Ok(())
@@ -1084,7 +1236,10 @@ fn reload(
     reloader.reload(routing)?;
     switchboard.declare(defaults);
     if let Some(view) = view {
-        view.set_policy(draft::policy_json(&loaded.config));
+        view.set_policy(draft::policy_json(
+            &loaded.config,
+            &policy_marks(loaded.source.as_deref()),
+        ));
     }
     for section in routing::restart_only_changes(running, &loaded.table) {
         tracing::warn!(
@@ -1098,6 +1253,12 @@ fn reload(
         "reloaded config"
     );
     Ok(())
+}
+
+fn policy_marks(source: Option<&Path>) -> changes::Marks {
+    source.map_or_else(changes::Marks::default, |source| {
+        changes::Marks::load(&changes::config_dir_of(source))
+    })
 }
 
 fn check(config_path: Option<&Path>) -> anyhow::Result<()> {
@@ -1439,7 +1600,8 @@ fn open_audit_log(path: &Path) -> anyhow::Result<File> {
 
 fn secret_set(config_path: Option<&Path>, name: &str) -> anyhow::Result<()> {
     credshim_secrets::check_name(name)?;
-    let backend = load_config(config_path)?.config.secrets()?;
+    let loaded = load_config(config_path)?;
+    let backend = loaded.config.secrets()?;
     if !std::io::stdin().is_terminal() {
         bail!(
             "`credshim secret set` takes the value from a person typing at a terminal, so a real secret never passes through a pipe, a script or an agent (stdin is not a TTY); ask the person to run: {}",
@@ -1453,6 +1615,14 @@ fn secret_set(config_path: Option<&Path>, name: &str) -> anyhow::Result<()> {
             .context("could not read the value from the terminal")?,
     )?;
     store.set(name, value)?;
+    if let Some(source) = &loaded.source
+        && let Err(err) = changes::Marks::replaced(&changes::config_dir_of(source), name)
+    {
+        writeln!(
+            std::io::stderr(),
+            "credshim: could not clear the mark of a key that came from a file: {err:#}"
+        )?;
+    }
     writeln!(std::io::stderr(), "stored {name}")?;
     Ok(())
 }

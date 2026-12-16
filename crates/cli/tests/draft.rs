@@ -416,7 +416,7 @@ async fn a_preset_prints_only_the_rule_on_stdout_and_the_next_steps_on_stderr() 
     assert!(!stdout.contains("credshim:"), "{stdout}");
     let stderr = text(&preset.stderr);
     assert!(
-        stderr.starts_with("credshim: next steps for this aws preset:\n  1. Add it to the config"),
+        stderr.starts_with("credshim: next steps for this aws preset:\n  1. Hand it to the admin: `credshim propose <file>`"),
         "{stderr}"
     );
     assert!(

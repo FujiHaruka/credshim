@@ -12,8 +12,8 @@ Set up CredShim on this machine by following https://fujiharuka.github.io/credsh
 
 The agent asks you one combined question. If CredShim is not installed yet, it first hands you the install commands and waits. Then it hands you a short list of commands to run in the admin session (see [Two sessions](install.md#two-sessions)). Before you run them:
 
-- Check the draft yourself. The commands start by copying it to a file the developer user cannot change and running `config check` on that copy. Read the "Where it lets each real key go" table that check prints in your terminal, not a table in the agent's message. A line marked `!!` names a destination that does not come from a preset. Confirm with the service's own documentation that the host, or the SSH host keys, really belong to it. A wrong host here sends a real key to that host. A `!!` on an AWS rule's line marks something else to confirm, such as operations whose responses carry secret values: allow those only if the task needs the value itself. Add the copy to the config only after that.
-- Create new keys with each service for `secret set`. Keys that were on this machine before should be treated as already read by an agent (see [Replace existing credentials](install.md#6-replace-existing-credentials)).
+- Check the draft yourself. The agent proposes it to the proxy, which keeps a copy the agent cannot change, and the command it hands you, `review`, prints that copy's "Where it lets each real key go" table in your terminal. Read that table, not a table in the agent's message. A line marked `!!` names a destination that does not come from a preset. Confirm with the service's own documentation that the host, or the SSH host keys, really belong to it. A wrong host here sends a real key to that host. A `!!` on an AWS rule's line marks something else to confirm, such as operations whose responses carry secret values: allow those only if the task needs the value itself. Answer `y` only after that.
+- Create new keys with each service for the keys `review` asks for. Keys that were on this machine before should be treated as already read by an agent (see [Replace existing credentials](install.md#6-replace-existing-credentials)).
 
 ## For the agent
 
@@ -24,7 +24,7 @@ You are working as the developer user. Follow the steps in order. Show the perso
 - Never read, print, copy, or ask for the value of a real key. When you look for credentials, collect names and file paths only.
 - Do not run `sudo` or anything that needs admin rights. Give those commands to the person. The only exception is the `sudo -n true` check in step 1, which changes nothing.
 - Do not register existing keys. The person creates new ones.
-- Do not apply the configuration yourself, even where you could, as in the trial setup. The person applies it after reviewing where each key goes.
+- Do not apply the configuration yourself, even where you could, as in the trial setup. Propose it; the person applies it after reviewing where each key goes. Do not run `credshim add`: it takes a real key.
 - When a command fails, read the `docs:` line it prints and run that command.
 
 ### 1. Survey
@@ -62,27 +62,20 @@ Fix every problem it lists until it reports a valid config.
 ### 4. Hand over
 
 1. If the developer user can administer the machine, or CredShim is not installed, first give the person [step 1 of the installation](install.md#1-make-the-developer-user-a-non-admin) as needed and the install one-liner from [step 2](install.md#2-install-admin-session), with `--user` set to the developer user. Wait until they say it is installed.
-2. Run `config check` on the draft again with the installed binary (`$bin` in [the install variables](install.md#set-the-variables)). Only the installed binary prints the steps in the form for the admin session (`sudo -u $user $bin ...`), so hand over this run's output, not the downloaded binary's.
+2. Load the proxy's environment and propose the draft with the installed binary (`$bin` in [the install variables](install.md#set-the-variables)):
+
+   ```sh
+   . /etc/credshim/env
+   $bin propose draft.toml --note "<one line: which projects need these rules>"
+   ```
+
+   The proxy checks it against its config and keeps its own copy, which you cannot change. Fix every problem it reports and propose again. It prints the proposal's id and the one command for the person, `sudo $bin review <id>`.
 3. Give the person one message with:
-   - The commands below, with `<developer-user>` and `<draft-path>` (the draft's absolute path) filled in. They run in the admin session with [the install variables](install.md#set-the-variables) set.
-   - A request to read the "Where it lets each real key go" table that the check prints in their terminal, confirm every line marked `!!`, and only then add the copy.
-   - The steps your run printed after the table, in that order (the `secret set`, `ssh keygen`, and `aws sso login` commands, and the reload).
+   - That `review` command, to run in the admin session with [the install variables](install.md#set-the-variables) set.
+   - A request to read the "Where it lets each real key go" table that `review` prints in their terminal, confirm every line marked `!!`, and only then answer `y`. It then asks them for each new key, generates SSH keys, applies the config and reloads.
+   - The `aws sso login` commands, if the draft has AWS SSO sessions: `review` prints them at the end too.
 
-   Do not put the table in the message: the person reads the one their own check prints, from a copy you cannot change.
-
-   ```sh
-   draft=$(mktemp)                                         # a copy the developer user cannot change
-   sudo -u <developer-user> cat <draft-path> > "$draft"    # as the developer user, so a symlink cannot pull in a root-only file
-   $bin config check "$draft"
-   ```
-
-   After confirming the table, add the copy:
-
-   ```sh
-   sudo -u $user tee -a /var/lib/credshim/config.toml >/dev/null < "$draft"
-   ```
-
-Then wait until the person says they are done.
+   Do not put the table in the message: the person reads the one `review` prints for the proxy's copy.
 
 ### 5. Verify
 

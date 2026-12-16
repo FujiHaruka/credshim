@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.94.1"
 license = "MIT OR Apache-2.0"
@@ -36,7 +36,7 @@ rustls-platform-verifier = "0.7"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 moka = { version = "0.12", features = ["sync"] }
 rustls-native-certs = "0.8"
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 pem = "3"
 time = "0.3"
 tempfile = "3"

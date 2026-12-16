@@ -32,7 +32,9 @@ CredShim の失敗は、どれも詳しく見る方法を示す。CredShim が�
 
 1. 足すセクションを自分のファイルに書く。よく使う API は `credshim preset <名前>` が出来合いのルールを表示する。それ以外は `credshim docs configuration#writing-rules` を参照。
 2. `credshim config check <ファイル>` を実行し、挙がった問題をすべて直す。どの問題にも読む節が付く。
-3. 下書きのパスと、`config check` が表示した手順を、`credshim docs agent-setup#4-hand-over` の形で人に渡す。手順のうち `secret set` や `aws sso login` などは端末の前の人が打つもので、値をパイプで渡したり端末を偽装したりしない。
+3. 提案する: `credshim propose <ファイル> --note "<理由>"`。プロキシはエージェントが変えられない写しを持ち、人が打つコマンド `sudo ... review <ID>` を1つ表示する。そのコマンドを人に渡す。人の端末に各キーの行き先を表示し、新しいキーを尋ね、変更を反映して再読み込みする（`credshim docs configuration#proposing-a-change`）。
+
+`credshim add` は実行しない。`review`・`secret set`・`aws sso login` に値をパイプで渡したり、端末を偽装したりもしない。これらは人から本物のキーを受け取るもの。
 
 ## エージェントへの指示に入れる文
 
@@ -51,6 +53,7 @@ CredShim の失敗は、どれも詳しく見る方法を示す。CredShim が�
   `credshim disable <ルール>` でオフに戻す。
 - ツールが繋がらない、または証明書エラーになるときは `credshim doctor` を実行する。
 - CredShim のルールは /etc/credshim/policy.txt にある。変えたいときは、下書きを書いて
-  `credshim config check <ファイル>` で確かめ、下書きと表示された手順を私に渡す。
+  `credshim config check <ファイル>` で確かめ、`credshim propose <ファイル>` で提案し、
+  表示された `review` のコマンドを私に渡す。
 - `credshim docs` で、このバージョンの CredShim のドキュメントを読める。
 ```

@@ -18,11 +18,11 @@ This setup runs commands in two places (`$bin` and `credshim-svc` in the table b
 - **Admin session.** An admin terminal reached by a path the developer user cannot touch: an admin GUI session entered by switching users, an SSH login as the admin user, or a separate console.
 - **Developer session.** The terminal where everyday work and agents run.
 
-Processes of the developer user can read what is typed into that terminal (they can plant a function that hijacks `sudo`, or a keystroke logger, in the shell config). Do not type the admin password or the real keys you register into the developer user's terminal. Create the new keys where the developer user's processes cannot read them, such as a browser in an admin GUI session or another device, so that they never pass through the developer user's clipboard.
+Processes of the developer user can read what is typed into that terminal (they can plant a function that hijacks `sudo`, or a keystroke logger, in the shell config). Do not type the admin password into the developer user's terminal. For the strictest setup, do not type the real keys there either, and create them where the developer user's processes cannot read them, such as a browser in an admin GUI session or another device, so that they never pass through the developer user's clipboard. `credshim add` trades that for convenience for the HTTP presets ([step 3](#3-register-rules-and-real-keys)).
 
 | Admin session | Developer session |
 | --- | --- |
-| Installing and updating, adding rules, registering real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login, checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), `credshim doctor`, `credshim dashboard` (refusals, the audit log, and the rules in a browser), apps and agents |
+| Installing and updating, adding rules, applying proposals (`sudo $bin review`), registering and replacing real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login, checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), adding a preset rule with a new key (`credshim add`), proposing changes (`credshim propose`), `credshim doctor`, `credshim dashboard` (refusals, the audit log, the rules and the proposals in a browser), apps and agents |
 
 ## 1. Make the developer user a non-admin
 
@@ -73,7 +73,15 @@ alias credshim-svc="sudo -u $user $bin"   # run credshim as the service user
 
 credshim run as the service user reads `/var/lib/credshim/config.toml` without `--config`. Always use sudo on the installed binary `$bin` (never run a binary the developer user can modify with sudo).
 
-## 3. Register rules and real keys (admin session)
+## 3. Register rules and real keys
+
+For the HTTP presets (OpenAI, Anthropic, Gemini and GitHub), the developer user can do this itself, in the developer session. Create a new key at the provider, then:
+
+```sh
+credshim add openai      # type the new key; the rule is in use at once, and the dummy is printed
+```
+
+The key you type passes through the developer session, so an agent that is already working against you when you type it could catch it, as it could catch the key on the clipboard. `add` cannot replace a stored key or send one anywhere but the preset's host ([Adding a preset yourself](configuration.md#adding-a-preset-yourself)). Where no key should pass through the developer session, or for any other rule, register it in the admin session instead.
 
 This example uses OpenAI. For other services, see [Presets](../README.md#presets) or [write the rules yourself](configuration.md#writing-rules). For several services, repeat `preset` and `secret set` for each, then reload once.
 
@@ -89,6 +97,8 @@ sudo $bin service reload
 ```
 
 `service reload` applies changes without dropping connections. For what applies at once and what needs a restart, see [Applying changes](configuration.md#applying-changes).
+
+Later, an agent that needs a rule changed hands it to you as a proposal, and you apply it with one command, `sudo $bin review <id>`, which asks for any new key and reloads ([Proposing a change](configuration.md#proposing-a-change)).
 
 ## 4. Use it (developer session)
 

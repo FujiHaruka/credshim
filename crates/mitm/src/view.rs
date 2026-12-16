@@ -1,6 +1,8 @@
 //! The view socket: what the developer user may see of the running proxy (the counters, the
-//! switches, the rules and the audit log), and the one change anyone may make, turning a switch
-//! off. It has no request that turns a switch on: that stays on the status socket.
+//! switches, the rules, the dummy keys, the pending proposals and the audit log), and the changes
+//! that are harmless whoever makes them: turning a switch off, adding a preset rule with a new
+//! secret, and proposing a change for the admin to review. It has no request that turns a switch
+//! on or applies a proposal: those stay with the admin.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -10,6 +12,7 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
 use credshim_core::switch::Status;
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
@@ -17,10 +20,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use crate::audit::{Counts, Stats};
+use crate::handover::Handover;
 use crate::switchboard::Switchboard;
 
 const REQUEST_WAIT: Duration = Duration::from_millis(500);
-const MAX_REQUEST_BYTES: u64 = 4096;
+const MAX_REQUEST_BYTES: u64 = 64 << 10;
 const MAX_ANSWER_BYTES: u64 = 16 << 20;
 const MAX_CONNECTIONS: usize = 16;
 /// Bytes read from the end of the audit log for the first page.
@@ -51,6 +55,20 @@ pub enum ViewRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    Add {
+        preset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        value: Handover,
+        #[serde(default)]
+        imported: bool,
+    },
+    Propose {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
+    Keys,
 }
 
 fn default_last() -> usize {
@@ -66,6 +84,8 @@ pub enum ViewAnswer {
         switches: Vec<Status>,
         policy: serde_json::Value,
         audit: bool,
+        #[serde(default)]
+        proposals: serde_json::Value,
     },
     Audit {
         entries: Vec<serde_json::Value>,
@@ -74,9 +94,38 @@ pub enum ViewAnswer {
     Switch {
         switch: Status,
     },
+    Added {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<String>,
+        dummy: String,
+        notes: Vec<String>,
+    },
+    Proposed {
+        id: String,
+        summary: String,
+        review: String,
+    },
+    Keys {
+        keys: String,
+    },
     Error {
         error: String,
     },
+}
+
+pub struct AddRequest {
+    pub preset: String,
+    pub name: Option<String>,
+    pub value: SecretString,
+    pub imported: bool,
+}
+
+pub trait Changes: Send + Sync {
+    fn add(&self, by: u32, request: AddRequest) -> ViewAnswer;
+    fn propose(&self, by: u32, text: String, note: Option<String>) -> ViewAnswer;
+    fn keys(&self) -> ViewAnswer;
+    fn proposals(&self) -> serde_json::Value;
 }
 
 /// What the view socket serves. The rules are set by whoever loads the config, at start and at
@@ -87,6 +136,7 @@ pub struct View {
     audit: Option<PathBuf>,
     policy: RwLock<serde_json::Value>,
     clients: Vec<u32>,
+    changes: Option<Arc<dyn Changes>>,
 }
 
 impl View {
@@ -97,7 +147,13 @@ impl View {
             audit,
             policy: RwLock::new(serde_json::Value::Null),
             clients: Vec::new(),
+            changes: None,
         }
+    }
+
+    pub fn with_changes(mut self, changes: Arc<dyn Changes>) -> Self {
+        self.changes = Some(changes);
+        self
     }
 
     /// Users, besides the proxy's own and root, that may connect.
@@ -120,7 +176,7 @@ impl View {
             .clone()
     }
 
-    pub fn answer(&self, request: ViewRequest) -> ViewAnswer {
+    pub fn answer(&self, by: u32, request: ViewRequest) -> ViewAnswer {
         match request {
             ViewRequest::Overview => ViewAnswer::Overview {
                 now: SystemTime::now()
@@ -130,6 +186,37 @@ impl View {
                 switches: self.board.list(),
                 policy: self.policy(),
                 audit: self.audit.is_some(),
+                proposals: self
+                    .changes
+                    .as_ref()
+                    .map_or(serde_json::Value::Array(Vec::new()), |changes| {
+                        changes.proposals()
+                    }),
+            },
+            ViewRequest::Add {
+                preset,
+                name,
+                value,
+                imported,
+            } => match &self.changes {
+                Some(changes) => changes.add(
+                    by,
+                    AddRequest {
+                        preset,
+                        name,
+                        value: value.into_secret(),
+                        imported,
+                    },
+                ),
+                None => no_changes(),
+            },
+            ViewRequest::Propose { text, note } => match &self.changes {
+                Some(changes) => changes.propose(by, text, note),
+                None => no_changes(),
+            },
+            ViewRequest::Keys => match &self.changes {
+                Some(changes) => changes.keys(),
+                None => no_changes(),
             },
             ViewRequest::Audit { from, last } => match &self.audit {
                 None => ViewAnswer::Error {
@@ -165,6 +252,12 @@ impl View {
 
     fn admits(&self, uid: u32, own: u32) -> bool {
         uid == own || uid == 0 || self.clients.contains(&uid)
+    }
+}
+
+fn no_changes() -> ViewAnswer {
+    ViewAnswer::Error {
+        error: "this proxy takes no config changes through its view socket".to_string(),
     }
 }
 
@@ -246,8 +339,8 @@ pub fn serve_view(path: &Path, view: Arc<View>) -> io::Result<JoinHandle<()>> {
                 tokio::time::sleep(crate::proxy::ACCEPT_RETRY_DELAY).await;
                 continue;
             };
-            match stream.peer_cred() {
-                Ok(peer) if view.admits(peer.uid(), own) => {}
+            let by = match stream.peer_cred() {
+                Ok(peer) if view.admits(peer.uid(), own) => peer.uid(),
                 Ok(peer) => {
                     tracing::warn!(
                         uid = peer.uid(),
@@ -259,21 +352,21 @@ pub fn serve_view(path: &Path, view: Arc<View>) -> io::Result<JoinHandle<()>> {
                     tracing::warn!(error = %err, "view socket connection refused: peer credentials unavailable");
                     continue;
                 }
-            }
+            };
             let Ok(slot) = slots.clone().try_acquire_owned() else {
                 tracing::warn!("view socket connection refused: {MAX_CONNECTIONS} already open");
                 continue;
             };
             let view = view.clone();
             tokio::spawn(async move {
-                serve_one(stream, &view).await;
+                serve_one(stream, by, &view).await;
                 drop(slot);
             });
         }
     }))
 }
 
-async fn serve_one(mut stream: UnixStream, view: &Arc<View>) {
+async fn serve_one(mut stream: UnixStream, by: u32, view: &Arc<View>) {
     let mut request = Vec::new();
     let read = tokio::time::timeout(
         REQUEST_WAIT,
@@ -286,7 +379,7 @@ async fn serve_one(mut stream: UnixStream, view: &Arc<View>) {
         Ok(Ok(_)) => match serde_json::from_slice::<ViewRequest>(&request) {
             Ok(request) => {
                 let view = view.clone();
-                tokio::task::spawn_blocking(move || view.answer(request))
+                tokio::task::spawn_blocking(move || view.answer(by, request))
                     .await
                     .unwrap_or_else(|err| ViewAnswer::Error {
                         error: format!("the request failed: {err}"),

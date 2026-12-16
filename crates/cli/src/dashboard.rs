@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write as _};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
@@ -44,15 +44,19 @@ pub struct Options {
 /// The view socket to use: `--socket`, then `CREDSHIM_VIEW_SOCKET` (which `/etc/credshim/env`
 /// sets), then `[view] socket` of the config.
 pub fn socket(options: &Options) -> anyhow::Result<PathBuf> {
-    if let Some(socket) = &options.socket {
-        return Ok(socket.clone());
+    view_socket(options.socket.as_deref(), options.config.as_deref())
+}
+
+pub fn view_socket(socket: Option<&Path>, config: Option<&Path>) -> anyhow::Result<PathBuf> {
+    if let Some(socket) = socket {
+        return Ok(socket.to_path_buf());
     }
-    if options.config.is_none()
+    if config.is_none()
         && let Some(socket) = std::env::var_os(SOCKET_VARIABLE).filter(|value| !value.is_empty())
     {
         return Ok(PathBuf::from(socket));
     }
-    let loaded = crate::config::load(options.config.as_deref()).with_context(|| {
+    let loaded = crate::config::load(config).with_context(|| {
         format!(
             "no view socket: {SOCKET_VARIABLE} is not set (load /etc/credshim/env) and no config names one (credshim docs {TOPIC})"
         )
