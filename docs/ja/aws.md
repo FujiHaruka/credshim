@@ -46,7 +46,8 @@ eks_clusters = ["my-cluster"]                # EKS クラスタのトークン�
 ```
 
 - `services` は署名のスコープに入るサービス名で照合する。
-- `operations` は `<サービス>:<操作名>` の許可リスト。末尾の `*` は前方一致で、`s3:*` はそのサービスの全操作。許可リストに無い操作と、操作を特定できないリクエストは `CredShimOperationNotAllowed` の 403 になり、AWS には送らない。
+- `operations` は `<サービス>:<操作名>` の許可リスト。末尾の `*` は前方一致で、`s3:*` はそのサービスの全操作。許可リストに無い操作と、操作を特定できないリクエストは `CredShimOperationNotAllowed` の 403 になり、AWS には送らない。メッセージには、このリストの書き方で操作名が出る（`dynamodb:ListTables` など）。
+- 応答に秘密の値が入る操作（`secretsmanager:GetSecretValue`、`ssm:GetParameter*`、`kms:Decrypt`、`ecr:GetAuthorizationToken` など）を含む許可リストと、そうした操作を持つサービスに届く `operations` の無いルールには、`config check` が `!!` を付ける。こうした操作を通すと、エージェントは使うだけでなく値そのものを手にする。
 - 許可リストを作るには、まず `operations` を書かずに使い、`credshim-svc tail` の `operation` に出る操作名を集めるとよい。
 - 同じ形のリクエストに当てはまる操作が複数あるとき（たとえば `GetBucketLifecycle` と `GetBucketLifecycleConfiguration`）は、その両方を許可する必要がある。
 - `limits` を超えると `CredShimLimitExceeded` の 429。

@@ -663,11 +663,9 @@ impl Session {
                 }
                 if denial.reason == Reason::OperationNotAllowed {
                     let rule = rule.unwrap_or_default();
-                    let operation = denial
-                        .labels
-                        .operation
-                        .as_deref()
-                        .unwrap_or("this operation");
+                    let operation = qualified_operation(&denial.labels).unwrap_or_else(|| {
+                        "this operation (it could not be identified)".to_string()
+                    });
                     let response = refuse_as_aws(
                         parts,
                         service,
@@ -689,7 +687,11 @@ impl Session {
                     _ => StatusCode::FORBIDDEN,
                 };
                 let why = match &rule {
-                    Some(rule) => format!("AWS rule {rule}: {}", denial.reason.describe()),
+                    Some(rule) => format!(
+                        "AWS rule {rule}: {}{}",
+                        denial.reason.describe(),
+                        sent_request(&denial.labels)
+                    ),
                     None => denial.reason.describe().to_string(),
                 };
                 let response = refuse_as_aws(
@@ -1113,6 +1115,34 @@ pub(crate) fn credential_failure(
             StatusCode::BAD_GATEWAY,
             Outcome::Failed(rule),
         ),
+    }
+}
+
+/// The operation as an `operations` entry (`<service>:<operation>`), from the request the client sent.
+fn qualified_operation(labels: &credshim_aws::Labels) -> Option<String> {
+    let operation = labels.operation.as_deref()?;
+    Some(match &labels.scope {
+        Some(scope) => format!(
+            "{}:{operation}",
+            credshim_aws::operation::signing_name(&scope.service)
+        ),
+        None => operation.to_string(),
+    })
+}
+
+/// The service, region and operation of the client's own request: telling them back
+/// reveals nothing about the rules.
+fn sent_request(labels: &credshim_aws::Labels) -> String {
+    let scope = labels
+        .scope
+        .as_ref()
+        .map(|scope| format!("service {}, region {}", scope.service, scope.region));
+    let operation = qualified_operation(labels).map(|operation| format!("operation {operation}"));
+    let parts: Vec<String> = scope.into_iter().chain(operation).collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" (request: {})", parts.join(", "))
     }
 }
 

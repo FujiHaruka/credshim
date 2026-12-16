@@ -133,7 +133,9 @@ enum Command {
         ))]
         name: String,
     },
-    #[command(about = "Check a config file, such as a draft, without the secrets or the CA")]
+    #[command(
+        about = "Check a config file, such as a draft, or print its rules, without the secrets or the CA"
+    )]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -258,6 +260,13 @@ enum ConfigCommand {
             value_name = "FILE",
             help = "Config file to check; a draft with only the new sections works"
         )]
+        file: PathBuf,
+    },
+    #[command(
+        about = "Print the rules of a config without any secret or dummy value: where each real key may go and what each rule allows"
+    )]
+    Policy {
+        #[arg(value_name = "FILE", help = "Config file to summarize")]
         file: PathBuf,
     },
 }
@@ -425,6 +434,7 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("switches", switches::TOPIC),
     ("preset", "configuration#writing-rules"),
     ("config", draft::TOPIC),
+    ("config policy", draft::POLICY_TOPIC),
     ("env", "install#4-use-it-developer-session"),
     ("doctor", "troubleshooting#credshim-doctor"),
     ("docs", ""),
@@ -602,6 +612,12 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                 "{}",
                 draft::check(&file, &handoff::Handoff::current())?
             )?;
+            Ok(())
+        }
+        Command::Config {
+            command: ConfigCommand::Policy { file },
+        } => {
+            write!(std::io::stdout(), "{}", draft::policy(&file)?)?;
             Ok(())
         }
         Command::Env {

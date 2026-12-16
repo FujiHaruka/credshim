@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::bail;
 
-use credshim_aws::rule::customer_hosted_reach;
+use credshim_aws::rule::{customer_hosted_reach, secret_value_reach};
 use credshim_core::{DEFAULT_PORT, Limits};
 
 use crate::config::{self, Config};
@@ -16,7 +16,37 @@ use crate::terminal::printable_lines;
 pub const TOPIC: &str = "configuration#checking-a-draft";
 const RULES_TOPIC: &str = "configuration#writing-rules";
 
+pub const POLICY_TOPIC: &str = "configuration#reading-the-rules";
+
+/// The rules of a config, for a developer user and its agents to read: where each real key may
+/// go and what each rule allows, but no secret or dummy value.
+pub fn policy(path: &Path) -> anyhow::Result<String> {
+    let (config, _) = load(path)?;
+    Ok(printable_lines(&format!(
+        "The rules of {}. They name secrets but hold no secret or dummy value (credshim docs {POLICY_TOPIC}).\n\n{}",
+        path.display(),
+        destinations(&config)
+    )))
+}
+
 pub fn check(path: &Path, handoff: &Handoff) -> anyhow::Result<String> {
+    let (config, table) = load(path)?;
+    let mut steps = vec![format!(
+        "Check every destination above, then add it to the config (credshim docs {RULES_TOPIC})."
+    )];
+    steps.extend(apply_steps(&config, &table, handoff));
+    Ok(printable_lines(&format!(
+        "{} is a valid config.\n\
+         Not checked here: whether its secrets are stored, the CA, and file permissions. `credshim run --check` checks them, and `service reload` runs it before it applies anything.\n\n\
+         {}\n\
+         To apply it, a person with admin access runs these steps:\n{}",
+        path.display(),
+        destinations(&config),
+        numbered(&steps)
+    )))
+}
+
+fn load(path: &Path) -> anyhow::Result<(Config, toml::Table)> {
     let text = config::read(path)?;
     let (config, table) = config::parse(&text).map_err(|problem| problem.into_error(path))?;
     let problems = config.problems();
@@ -38,19 +68,7 @@ pub fn check(path: &Path, handoff: &Handoff) -> anyhow::Result<String> {
         }
         bail!(listing);
     }
-    let mut steps = vec![format!(
-        "Check every destination above, then add it to the config (credshim docs {RULES_TOPIC})."
-    )];
-    steps.extend(apply_steps(&config, &table, handoff));
-    Ok(printable_lines(&format!(
-        "{} is a valid config.\n\
-         Not checked here: whether its secrets are stored, the CA, and file permissions. `credshim run --check` checks them, and `service reload` runs it before it applies anything.\n\n\
-         {}\n\
-         To apply it, a person with admin access runs these steps:\n{}",
-        path.display(),
-        destinations(&config),
-        numbered(&steps)
-    )))
+    Ok((config, table))
 }
 
 pub fn destinations(config: &Config) -> String {
@@ -270,6 +288,14 @@ fn aws_scope(
         listed(operations),
         limits(limits_spec)
     );
+    let secret_values = secret_value_reach(services, operations);
+    if !secret_values.is_empty() {
+        let _ = writeln!(
+            out,
+            "      returns secret values through {}  !! the response carries the value to the client: confirm the rule needs it",
+            secret_values.join(", ")
+        );
+    }
 }
 
 pub fn apply_steps(config: &Config, table: &toml::Table, handoff: &Handoff) -> Vec<String> {

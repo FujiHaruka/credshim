@@ -745,7 +745,7 @@ async fn unsigned_credential_apis_are_refused_without_any_rule_matching() {
 async fn services_outside_the_rule_are_refused() {
     let f = Fixture::new().await;
     let body = b"{}".to_vec();
-    let (status, _, _) = f
+    let (status, _, refusal) = f
         .send(
             "GET",
             LAMBDA,
@@ -757,6 +757,11 @@ async fn services_outside_the_rule_are_refused() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(f.mock.requests().is_empty());
+    let refusal = text(&refusal);
+    assert!(
+        refusal.contains("the service is not in the rule's services (request: service lambda, region ap-northeast-1"),
+        "{refusal}"
+    );
 }
 
 #[tokio::test]
@@ -895,7 +900,11 @@ async fn operations_outside_the_allow_list_are_refused_with_an_aws_error() {
         response_headers["x-amzn-errortype"],
         "CredShimOperationNotAllowed"
     );
-    assert!(text(&body).contains("ListTables"), "{}", text(&body));
+    assert!(
+        text(&body).contains("dynamodb:ListTables is not in the operations of AWS rule"),
+        "{}",
+        text(&body)
+    );
     assert_eq!(response_headers["credshim-error"], "not_allowed");
     assert!(response_headers.contains_key("credshim-request-id"));
     let message: serde_json::Value = serde_json::from_slice(&body).unwrap();
