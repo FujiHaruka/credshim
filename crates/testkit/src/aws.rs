@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use aws_credential_types::Credentials;
 use aws_sigv4::http_request::{
@@ -31,6 +31,17 @@ pub const MOCK_ACCOUNT: &str = "123456789012";
 pub const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 pub const STREAMING_UNSIGNED_PAYLOAD_TRAILER: &str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
 const GENERATED_PREFIX: &str = "generated/";
+pub const DENIED_ROLE_SUFFIX: &str = ":role/Denied";
+
+#[derive(Clone, Debug)]
+pub struct AssumeRoleCall {
+    pub host: String,
+    pub caller: String,
+    pub role_arn: String,
+    pub session_name: String,
+    pub duration_seconds: u64,
+    pub issued: KeyringEntry,
+}
 
 #[derive(Clone, Debug)]
 pub struct AwsKeys {
@@ -377,6 +388,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 struct Shared {
     keyring: Keyring,
     requests: Mutex<Vec<AwsRequest>>,
+    assumed: Mutex<Vec<AssumeRoleCall>>,
     objects: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
@@ -403,6 +415,7 @@ impl MockAws {
         let shared = Arc::new(Shared {
             keyring,
             requests: Mutex::default(),
+            assumed: Mutex::default(),
             objects: Mutex::default(),
         });
         let router = Router::new().fallback(handle).with_state(shared.clone());
@@ -436,6 +449,10 @@ impl MockAws {
 
     pub fn requests(&self) -> Vec<AwsRequest> {
         self.shared.requests.lock().unwrap().clone()
+    }
+
+    pub fn assume_role_calls(&self) -> Vec<AssumeRoleCall> {
+        self.shared.assumed.lock().unwrap().clone()
     }
 
     pub fn object(&self, bucket: &str, key: &str) -> Option<Vec<u8>> {
@@ -504,7 +521,7 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     let (_, decoded) = checked.expect("verified payload");
     match host_service(&host).as_str() {
-        "sts" => sts(&parts.headers, &decoded),
+        "sts" => sts(&shared, &host, &parts.headers, &decoded),
         "dynamodb" => dynamodb(&parts.headers),
         "s3" => s3(&shared, &host, &parts.method, &parts.uri, decoded),
         service => (
@@ -554,11 +571,12 @@ fn payload(headers: &HeaderMap, raw: &Bytes) -> Result<(String, Vec<u8>), String
     }
 }
 
-fn sts(headers: &HeaderMap, body: &[u8]) -> Response {
-    let action = form_urlencoded::parse(body)
-        .find(|(key, _)| key == "Action")
-        .map(|(_, value)| value.into_owned())
-        .unwrap_or_default();
+fn sts(shared: &Shared, host: &str, headers: &HeaderMap, body: &[u8]) -> Response {
+    let params: BTreeMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
+    let action = params.get("Action").map(String::as_str).unwrap_or_default();
+    if action == "AssumeRole" {
+        return assume_role(shared, host, headers, &params);
+    }
     if action != "GetCallerIdentity" {
         return aws_error(StatusCode::BAD_REQUEST, "InvalidAction");
     }
@@ -568,6 +586,67 @@ fn sts(headers: &HeaderMap, body: &[u8]) -> Response {
             .map(|auth| auth.access_key_id)
             .unwrap_or_default()
     );
+    (StatusCode::OK, [("content-type", "text/xml")], xml).into_response()
+}
+
+fn assume_role(
+    shared: &Shared,
+    host: &str,
+    headers: &HeaderMap,
+    params: &BTreeMap<String, String>,
+) -> Response {
+    let param = |name: &str| params.get(name).cloned().unwrap_or_default();
+    let role_arn = param("RoleArn");
+    let caller = parse_authorization(headers)
+        .map(|auth| auth.access_key_id)
+        .unwrap_or_default();
+    if role_arn.ends_with(DENIED_ROLE_SUFFIX) {
+        let xml = format!(
+            "<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>User: arn:aws:iam::{MOCK_ACCOUNT}:user/credshim (access key {caller}) is not authorized to perform: sts:AssumeRole on resource: {role_arn}</Message></Error><RequestId>testkit</RequestId></ErrorResponse>"
+        );
+        return (StatusCode::FORBIDDEN, [("content-type", "text/xml")], xml).into_response();
+    }
+    let session_name = param("RoleSessionName");
+    let duration_seconds = param("DurationSeconds").parse().unwrap_or(3600);
+    let keys = AwsKeys {
+        access_key_id: format!(
+            "ASIA{}",
+            crate::sso::random("").to_uppercase().get(..16).unwrap()
+        ),
+        secret_access_key: crate::sso::random("assumed-secret-"),
+    };
+    let expires_at = SystemTime::now() + Duration::from_secs(duration_seconds);
+    let issued = KeyringEntry {
+        keys: keys.clone(),
+        session_token: Some(crate::sso::random("assumed-session-token-")),
+        expires_at: Some(expires_at),
+    };
+    shared.keyring.add(issued.clone());
+    let account = role_arn
+        .split(':')
+        .nth(4)
+        .unwrap_or(MOCK_ACCOUNT)
+        .to_string();
+    let role_name = role_arn.rsplit('/').next().unwrap_or_default().to_string();
+    let expiration = time::OffsetDateTime::from(expires_at)
+        .replace_nanosecond(0)
+        .unwrap()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let xml = format!(
+        "<AssumeRoleResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><AssumeRoleResult><SourceIdentity></SourceIdentity><AssumedRoleUser><AssumedRoleId>AROATESTKITROLEID:{session_name}</AssumedRoleId><Arn>arn:aws:sts::{account}:assumed-role/{role_name}/{session_name}</Arn></AssumedRoleUser><Credentials><AccessKeyId>{}</AccessKeyId><SecretAccessKey>{}</SecretAccessKey><SessionToken>{}</SessionToken><Expiration>{expiration}</Expiration></Credentials></AssumeRoleResult><ResponseMetadata><RequestId>testkit</RequestId></ResponseMetadata></AssumeRoleResponse>",
+        keys.access_key_id,
+        keys.secret_access_key,
+        issued.session_token.as_deref().unwrap_or_default(),
+    );
+    shared.assumed.lock().unwrap().push(AssumeRoleCall {
+        host: host.to_string(),
+        caller,
+        role_arn,
+        session_name,
+        duration_seconds,
+        issued,
+    });
     (StatusCode::OK, [("content-type", "text/xml")], xml).into_response()
 }
 

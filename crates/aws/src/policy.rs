@@ -1,13 +1,15 @@
 use http::HeaderName;
 use http::request::Parts;
 
-use crate::auth::{Scope, SigV4Auth};
+use crate::assume;
+use crate::auth::{AuthError, Scope, SigV4Auth};
 use crate::hosts::{self, BlockedHost};
-use crate::operation;
-use crate::rule::{AwsRule, ScopeRefusal};
+use crate::operation::{self, CredentialOperation};
+use crate::rule::{self, AwsRule, ScopeRefusal};
 
 pub const X_AMZ_CONTENT_SHA256: HeaderName = HeaderName::from_static("x-amz-content-sha256");
 pub const S3: &str = "s3";
+const STS: &str = "sts";
 const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const STREAMING_UNSIGNED_PAYLOAD_TRAILER: &str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
 
@@ -42,6 +44,10 @@ pub enum Reason {
     SsoUnavailable,
     UnknownDummy,
     EksClusterNotAllowed,
+    AssumeRoleParameters,
+    RoleNotAssumable,
+    AssumeRoleRefused,
+    AssumeRoleUnavailable,
     SwitchedOff,
 }
 
@@ -69,6 +75,10 @@ impl Reason {
             Reason::SsoUnavailable => "sso_unavailable",
             Reason::UnknownDummy => "unknown_dummy",
             Reason::EksClusterNotAllowed => "eks_cluster_not_allowed",
+            Reason::AssumeRoleParameters => "assume_role_parameters",
+            Reason::RoleNotAssumable => "role_not_assumable",
+            Reason::AssumeRoleRefused => "assume_role_refused",
+            Reason::AssumeRoleUnavailable => "assume_role_unavailable",
             Reason::SwitchedOff => "off",
         }
     }
@@ -104,6 +114,16 @@ impl Reason {
             Reason::EksClusterNotAllowed => {
                 "the cluster is not in the rule's eks_clusters (a rule without eks_clusters issues no EKS tokens)"
             }
+            Reason::AssumeRoleParameters => {
+                "AssumeRole through credshim takes only RoleArn, RoleSessionName and DurationSeconds; parameters that change the session (Policy, PolicyArns, Tags, ExternalId, SerialNumber, SourceIdentity and others) are refused"
+            }
+            Reason::RoleNotAssumable => {
+                "the role ARN is not the role_arn of an aws_assume_role whose source is this rule"
+            }
+            Reason::AssumeRoleRefused => "STS refused to assume the role of the aws_assume_role",
+            Reason::AssumeRoleUnavailable => {
+                "the credentials of the aws_assume_role could not be obtained from STS"
+            }
             Reason::SwitchedOff => "the rule is switched off",
         }
     }
@@ -119,7 +139,15 @@ pub struct Labels {
 pub enum Decision<'r> {
     Pass(Labels),
     Resign(Resign<'r>),
+    Assume(AssumeAnswer<'r>),
     Deny(Denial<'r>),
+}
+
+#[derive(Debug)]
+pub struct AssumeAnswer<'r> {
+    pub source: &'r AwsRule,
+    pub rule: &'r AwsRule,
+    pub labels: Labels,
 }
 
 #[derive(Debug)]
@@ -223,8 +251,8 @@ pub fn decide_switched<'r>(
         if op.auth == operation::Auth::None {
             return deny(rule, Reason::UnsignedCredentialOperation, labels);
         }
-        if let Some(rule) = rule {
-            return deny(Some(rule), Reason::CredentialOperation, labels);
+        if let Some(base) = base {
+            return assume_role(rules, base, op, host, parts, body, auth, labels);
         }
     }
     let Some(rule) = rule else {
@@ -277,6 +305,77 @@ pub fn decide_switched<'r>(
         payload,
         labels,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assume_role<'r>(
+    rules: &'r [AwsRule],
+    source: &'r AwsRule,
+    op: &CredentialOperation,
+    host: &str,
+    parts: &Parts,
+    body: Option<&[u8]>,
+    auth: Result<Option<SigV4Auth>, AuthError>,
+    labels: Labels,
+) -> Decision<'r> {
+    let deny = |reason| {
+        Decision::Deny(Denial {
+            rule: Some(source),
+            reason,
+            labels: labels.clone(),
+        })
+    };
+    let parameters = sts_parameters(parts, body);
+    let mut role_arns = parameters
+        .iter()
+        .filter(|(key, _)| key == "RoleArn")
+        .map(|(_, value)| value.as_str());
+    let assumed = match (role_arns.next(), role_arns.next()) {
+        (Some(role_arn), None) if op.signing_name == STS && op.name == assume::OPERATION => {
+            rule::assumed_from(rules, source.name(), role_arn)
+        }
+        _ => None,
+    };
+    let Some(assumed) = assumed else {
+        return deny(Reason::CredentialOperation);
+    };
+    let auth = match auth {
+        Ok(Some(auth)) if auth.access_key_id == source.dummy() => auth,
+        Ok(_) => return deny(Reason::UnsupportedLocation),
+        Err(_) => return deny(Reason::BadAuthorization),
+    };
+    match source.refuses(&auth.scope) {
+        Some(ScopeRefusal::Service) => return deny(Reason::ServiceNotAllowed),
+        Some(ScopeRefusal::Region) => return deny(Reason::RegionNotAllowed),
+        None => {}
+    }
+    if !hosts::is_endpoint_of(host, &auth.scope.service, &auth.scope.region) {
+        return deny(Reason::EndpointMismatch);
+    }
+    if source.refuses_operation(STS, &[assume::OPERATION.to_string()]) {
+        return deny(Reason::OperationNotAllowed);
+    }
+    if parameters
+        .iter()
+        .any(|(key, _)| !assume::PARAMETERS.contains(&key.as_str()))
+    {
+        return deny(Reason::AssumeRoleParameters);
+    }
+    Decision::Assume(AssumeAnswer {
+        source,
+        rule: assumed,
+        labels,
+    })
+}
+
+fn sts_parameters(parts: &Parts, body: Option<&[u8]>) -> Vec<(String, String)> {
+    let query = parts.uri.query().unwrap_or_default().as_bytes();
+    [Some(query), body]
+        .into_iter()
+        .flatten()
+        .flat_map(form_urlencoded::parse)
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect()
 }
 
 pub fn base_in<'r>(rules: &'r [AwsRule], parts: &Parts) -> Option<&'r AwsRule> {

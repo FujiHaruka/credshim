@@ -92,7 +92,7 @@ fn china_regions_presign_for_the_china_sts_endpoint() {
 #[test]
 fn the_exec_credential_carries_the_token_and_expires_in_fourteen_minutes() {
     let token = SecretString::from(GOLDEN);
-    let body = eks::exec_credential(&token, ApiVersion::V1Beta1, signed_at());
+    let body = eks::exec_credential(&token, ApiVersion::V1Beta1, signed_at(), None);
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         value,
@@ -107,6 +107,25 @@ fn the_exec_credential_carries_the_token_and_expires_in_fourteen_minutes() {
         })
     );
     assert!(body.ends_with(b"\n"));
+}
+
+#[test]
+fn the_exec_credential_expires_no_later_than_the_credentials_that_signed_it() {
+    let token = SecretString::from(GOLDEN);
+    let soon = signed_at() + std::time::Duration::from_secs(5 * 60);
+    let body = eks::exec_credential(&token, ApiVersion::V1Beta1, signed_at(), Some(soon));
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        value["status"]["expirationTimestamp"],
+        "2026-12-10T01:07:03Z"
+    );
+    let later = signed_at() + std::time::Duration::from_secs(60 * 60);
+    let body = eks::exec_credential(&token, ApiVersion::V1Beta1, signed_at(), Some(later));
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        value["status"]["expirationTimestamp"],
+        "2026-12-10T01:16:03Z"
+    );
 }
 
 #[test]

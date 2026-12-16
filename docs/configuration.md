@@ -66,11 +66,11 @@ The table shows which settings apply on reload and which need a restart. If you 
 
 | Applies immediately | Needs a restart (`sudo $bin service install`; connections in progress are closed) |
 | --- | --- |
-| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
+| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
 ## Switches
 
-Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, and `[[aws_sso_role]]`; the switch has the name of the rule. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
+Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_role]]`, and `[[aws_assume_role]]`; the switch has the name of the rule. An `[[aws_assume_role]]` has no `off_by_default` and is on until someone turns it off. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
 
 ```sh
 # admin session: turn on a rule that is off by default (at most 24h)

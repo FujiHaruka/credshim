@@ -4,7 +4,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use credshim_aws::{AwsKeySpec, AwsRule, AwsSsoRoleSpec, SsoSession, SsoSessionSpec};
+use credshim_aws::{
+    AwsAssumeRoleSpec, AwsKeySpec, AwsRule, AwsSsoRoleSpec, SsoSession, SsoSessionSpec,
+};
 use credshim_core::{BaseUrls, Rule, RuleSet, RuleSpec};
 use credshim_oauth::{Provider, ProviderSpec};
 use credshim_secrets::BackendConfig;
@@ -48,6 +50,8 @@ pub struct Config {
     pub aws_sso_sessions: Vec<SsoSessionSpec>,
     #[serde(default, rename = "aws_sso_role")]
     pub aws_sso_roles: Vec<AwsSsoRoleSpec>,
+    #[serde(default, rename = "aws_assume_role")]
+    pub aws_assume_roles: Vec<AwsAssumeRoleSpec>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -180,6 +184,7 @@ const OAUTH_TOPIC: &str = "configuration#oauth";
 const SSH_TOPIC: &str = "ssh#configuration";
 const AWS_KEY_TOPIC: &str = "aws#static-access-keys";
 const AWS_SSO_TOPIC: &str = "aws#aws-iam-identity-center-sso";
+const AWS_ASSUME_TOPIC: &str = "aws#assumed-roles";
 
 pub const SECTION_TOPICS: &[(&str, &str)] = &[
     ("rule", RULES_TOPIC),
@@ -198,6 +203,7 @@ pub const SECTION_TOPICS: &[(&str, &str)] = &[
     ("aws_key", AWS_KEY_TOPIC),
     ("aws_sso_session", AWS_SSO_TOPIC),
     ("aws_sso_role", AWS_SSO_TOPIC),
+    ("aws_assume_role", AWS_ASSUME_TOPIC),
 ];
 
 fn section_topic(section: &str) -> &'static str {
@@ -306,7 +312,18 @@ impl Config {
                 Ok(())
             },
         );
-        note(&mut problems, AWS_KEY_TOPIC, self.check_aws_keys());
+        let aws = self.check_aws_keys();
+        let aws_topic = match &aws {
+            Err(err)
+                if err
+                    .downcast_ref::<credshim_aws::AwsRuleError>()
+                    .is_some_and(credshim_aws::AwsRuleError::is_assume_role) =>
+            {
+                AWS_ASSUME_TOPIC
+            }
+            _ => AWS_KEY_TOPIC,
+        };
+        note(&mut problems, aws_topic, aws);
         note(
             &mut problems,
             crate::switches::TOPIC,
@@ -343,12 +360,19 @@ impl Config {
 
     pub fn aws_rules(&self) -> anyhow::Result<(Vec<SsoSession>, Vec<AwsRule>)> {
         let sessions = SsoSession::from_specs(&self.aws_sso_sessions)?;
-        let rules = AwsRule::from_config(&self.aws_keys, &self.aws_sso_roles, &sessions)?;
+        let rules = AwsRule::from_sections(
+            &self.aws_keys,
+            &self.aws_sso_roles,
+            &self.aws_assume_roles,
+            &sessions,
+        )?;
         Ok((sessions, rules))
     }
 
     pub fn has_aws(&self) -> bool {
-        !self.aws_keys.is_empty() || !self.aws_sso_roles.is_empty()
+        !self.aws_keys.is_empty()
+            || !self.aws_sso_roles.is_empty()
+            || !self.aws_assume_roles.is_empty()
     }
 
     fn check_aws_keys(&self) -> anyhow::Result<()> {

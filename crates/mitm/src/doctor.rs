@@ -124,6 +124,10 @@ pub enum ProbeError {
     BadRequest,
     #[error("the proxy's answer is larger than {MAX_ANSWER_BYTES} bytes")]
     TooLarge,
+    #[error(
+        "the proxy issued an EKS token without assuming the role, so it is older than this credshim"
+    )]
+    RoleIgnored,
 }
 
 pub async fn probe(
@@ -142,6 +146,7 @@ pub async fn probe(
 pub(crate) struct Answer {
     pub(crate) protocol: &'static str,
     pub(crate) status: http::StatusCode,
+    pub(crate) headers: http::HeaderMap,
     pub(crate) body: Bytes,
 }
 
@@ -278,8 +283,8 @@ async fn send_inner(
         tokio::spawn(connection);
         sender.send_request(request(path_and_query)?).await?
     };
-    let status = response.status();
-    let body = Limited::new(response.into_body(), MAX_ANSWER_BYTES)
+    let (parts, body) = response.into_parts();
+    let body = Limited::new(body, MAX_ANSWER_BYTES)
         .collect()
         .await
         .map_err(|err| match err.downcast::<hyper::Error>() {
@@ -289,7 +294,8 @@ async fn send_inner(
         .to_bytes();
     Ok(Answer {
         protocol: if h2 { "h2" } else { "http/1.1" },
-        status,
+        status: parts.status,
+        headers: parts.headers,
         body,
     })
 }

@@ -16,7 +16,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::LazyConfigAcceptor;
 
 use credshim_aws::refusal::Format;
-use credshim_aws::{Aws, CredentialError, Decision, Reason};
+use credshim_aws::{AssumeAnswer, Aws, CredentialError, Decision, Reason};
 use credshim_core::{Destination, InjectError, Injector, Permit, Verdict};
 use credshim_oauth::{Exchange, OAuth};
 
@@ -648,7 +648,10 @@ impl Session {
                 if denial.reason == Reason::SwitchedOff {
                     let (rule, switch) = denial
                         .rule
-                        .map(|rule| (rule.name().to_string(), rule.switch().name.clone()))
+                        .map(|rule| {
+                            let switch = aws.off_switch(rule).unwrap_or(rule.switch());
+                            (rule.name().to_string(), switch.name.clone())
+                        })
                         .unwrap_or_default();
                     let why = self.live.guide().switched_off("AWS rule", &rule, &switch);
                     let response = refuse_as_aws(
@@ -708,6 +711,9 @@ impl Session {
                     labels,
                 )))
             }
+            Decision::Assume(answer) => Err(Box::new(
+                self.answer_assume_role(services, aws, parts, answer).await,
+            )),
             Decision::Resign(plan) => {
                 let rule = plan.rule.name().to_string();
                 let labels = AwsLabels::new(&plan.labels, None);
@@ -775,6 +781,64 @@ impl Session {
                         )))
                     }
                 }
+            }
+        }
+    }
+
+    async fn answer_assume_role(
+        &self,
+        services: &Services,
+        aws: &Aws,
+        parts: &http::request::Parts,
+        answer: AssumeAnswer<'_>,
+    ) -> Relayed {
+        let target = &self.target;
+        let source = answer.source.name().to_string();
+        let rule = answer.rule.name().to_string();
+        let service = answer
+            .labels
+            .scope
+            .as_ref()
+            .map(|scope| scope.service.as_str());
+        let _permit = match aws.admit(answer.source) {
+            Ok(permit) => permit,
+            Err(over) => {
+                tracing::warn!(rule = %source, limit = over.limit, host = %target.host, "AssumeRole exceeds the source rule's limits");
+                let format = Format::of(parts, service);
+                return Relayed::new(
+                    Outcome::Limited(source),
+                    over_limit(&over, Some((format, "CredShimLimitExceeded"))),
+                    Some(AwsLabels::new(&answer.labels, Some(Reason::Limited))),
+                );
+            }
+        };
+        match aws.assumed(answer.rule).await {
+            Ok(assumed) => {
+                tracing::info!(%rule, %source, host = %target.host, "answered AssumeRole with the dummy of the assumed role");
+                let response =
+                    credshim_aws::assume::answer(answer.rule.dummy(), &assumed).map(full);
+                Relayed::new(
+                    Outcome::Assumed(rule),
+                    response,
+                    Some(AwsLabels::new(&answer.labels, None)),
+                )
+            }
+            Err(err) => {
+                let why = scrubbed_text(&services.injector, err.to_string());
+                tracing::warn!(%rule, %source, host = %target.host, error = %why, "could not assume the role for AssumeRole");
+                let (reason, code, outcome) = credential_failure(&err, rule);
+                let response = refuse_aws(
+                    code,
+                    Topic::Error,
+                    why,
+                    Format::of(parts, service),
+                    refusal_code(reason),
+                );
+                Relayed::new(
+                    outcome,
+                    response,
+                    Some(AwsLabels::new(&answer.labels, Some(reason))),
+                )
             }
         }
     }
@@ -1095,6 +1159,13 @@ fn unscrubbable(target: &VerifiedTarget) -> Response<ProxyBody> {
     )
 }
 
+pub(crate) fn scrubbed_text(injector: &Injector, text: String) -> String {
+    match injector.scrubber().scrub(text.as_bytes()) {
+        Some(clean) => String::from_utf8_lossy(&clean).into_owned(),
+        None => text,
+    }
+}
+
 pub(crate) fn credential_failure(
     err: &CredentialError,
     rule: String,
@@ -1109,6 +1180,16 @@ pub(crate) fn credential_failure(
             Reason::SsoRefused,
             StatusCode::FORBIDDEN,
             Outcome::Denied(rule),
+        ),
+        CredentialError::RoleRefused { .. } => (
+            Reason::AssumeRoleRefused,
+            StatusCode::FORBIDDEN,
+            Outcome::Denied(rule),
+        ),
+        CredentialError::RoleUnavailable { .. } => (
+            Reason::AssumeRoleUnavailable,
+            StatusCode::BAD_GATEWAY,
+            Outcome::Failed(rule),
         ),
         _ => (
             Reason::SsoUnavailable,
@@ -1150,6 +1231,8 @@ fn refusal_code(reason: Reason) -> &'static str {
     match reason {
         Reason::SsoLoginRequired => "CredShimSsoLoginRequired",
         Reason::SsoRefused => "CredShimSsoRoleRefused",
+        Reason::AssumeRoleRefused => "CredShimAssumeRoleRefused",
+        Reason::AssumeRoleUnavailable => "CredShimAssumeRoleUnavailable",
         _ => "CredShimSsoUnavailable",
     }
 }

@@ -66,11 +66,11 @@ sudo $bin service reload
 
 | すぐ反映される | 再起動が要る（`sudo $bin service install`。処理中の接続は切れる） |
 | --- | --- |
-| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
+| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
 
 ## スイッチ
 
-どのルールも、設定を書き換えたりリロードしたりせずに、期限付きでオフやオンにできる。対象は `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_role]]` で、スイッチの名前はルールの名前と同じ。`off_by_default = true` のルールは、管理者がオンにするまでオフ。本番のキーや管理者のロールのように、人が決めたときだけ使わせたい鍵に使う。それ以外のルールは、誰かがオフにするまでオン。
+どのルールも、設定を書き換えたりリロードしたりせずに、期限付きでオフやオンにできる。対象は `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_role]]`・`[[aws_assume_role]]` で、スイッチの名前はルールの名前と同じ。`[[aws_assume_role]]` には `off_by_default` がなく、誰かがオフにするまでオン。`off_by_default = true` のルールは、管理者がオンにするまでオフ。本番のキーや管理者のロールのように、人が決めたときだけ使わせたい鍵に使う。それ以外のルールは、誰かがオフにするまでオン。
 
 ```sh
 # 管理者のセッション: 普段はオフのルールをオンにする（最長 24h）

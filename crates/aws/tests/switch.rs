@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use credshim_aws::{Aws, AwsKeySpec, AwsRule, AwsRuleError, Decision, Reason, Signer};
+use credshim_aws::{
+    Aws, AwsAssumeRoleSpec, AwsKeySpec, AwsRule, AwsRuleError, Decision, Reason, Signer,
+};
 use credshim_core::switch::{State, Switches};
 use http::Request;
 use http::request::Parts;
@@ -66,6 +68,7 @@ fn signing_rule(aws: &Aws) -> Result<String, Reason> {
         Decision::Resign(plan) => Ok(plan.rule.name().to_string()),
         Decision::Deny(denial) => Err(denial.reason),
         Decision::Pass(_) => panic!("the dummy was not recognized"),
+        Decision::Assume(_) => panic!("GetCallerIdentity was answered as an AssumeRole"),
     }
 }
 
@@ -226,4 +229,126 @@ impl Renamed for AwsKeySpec {
             ..self
         }
     }
+}
+
+#[test]
+fn an_assumed_role_is_off_while_its_source_is_off() {
+    let rules =
+        AwsRule::from_sections(&[spec("prod", Some(DUMMY))], &[], &[owner("prod")], &[]).unwrap();
+    let switches = Arc::new(Switches::default());
+    switches.declare(BTreeMap::from([
+        ("prod".to_string(), State::On),
+        ("owner".to_string(), State::On),
+    ]));
+    let aws = Aws::new(rules, Signer::default()).with_switches(switches.clone());
+    let assumed = aws.rule_with_dummy(OTHER).unwrap();
+    let auth = format!(
+        "AWS4-HMAC-SHA256 Credential={OTHER}/20261001/ap-northeast-1/sts/aws4_request, SignedHeaders=host;x-amz-date, Signature={}",
+        "0".repeat(64)
+    );
+    let parts = Request::post("/")
+        .header("authorization", auth)
+        .header("x-amz-date", "20261001T010203Z")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
+
+    assert!(aws.is_on(assumed));
+    switches
+        .lower(
+            "prod",
+            Some(Duration::from_secs(60)),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+
+    assert!(!aws.is_on(assumed));
+    assert_eq!(
+        aws.off_switch(assumed).map(|switch| switch.name.as_str()),
+        Some("prod")
+    );
+    match aws.decide(STS, &parts, Some(BODY)) {
+        Decision::Deny(denial) => {
+            assert_eq!(denial.reason, Reason::SwitchedOff);
+            assert_eq!(denial.rule.map(AwsRule::name), Some("owner"));
+        }
+        other => panic!("the assumed role was not refused: {other:?}"),
+    }
+}
+
+fn owner(source: &str) -> AwsAssumeRoleSpec {
+    AwsAssumeRoleSpec {
+        name: "owner".into(),
+        dummy_access_key_id: OTHER.into(),
+        source: source.into(),
+        role_arn: OWNER_ARN.into(),
+        role_session_name: None,
+        duration_seconds: None,
+        services: None,
+        regions: None,
+        operations: None,
+        eks_clusters: None,
+        limits: Default::default(),
+    }
+}
+
+const OWNER_ARN: &str = "arn:aws:iam::123456789012:role/Owner";
+
+#[test]
+fn assume_role_is_answered_for_the_source_while_a_rule_takes_it_over() {
+    let rules = AwsRule::from_sections(
+        &[spec("prod", Some(DUMMY)), admin()],
+        &[],
+        &[owner("prod")],
+        &[],
+    )
+    .unwrap();
+    let switches = Arc::new(Switches::default());
+    switches.declare(BTreeMap::from([
+        ("prod".to_string(), State::On),
+        ("prod-admin".to_string(), State::Off),
+        ("owner".to_string(), State::On),
+    ]));
+    let aws = Aws::new(rules, Signer::default()).with_switches(switches.clone());
+    switches
+        .set(
+            "prod-admin",
+            State::On,
+            Some(Duration::from_secs(60)),
+            None,
+            std::time::SystemTime::now(),
+        )
+        .unwrap();
+    let body = format!(
+        "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName=terraform",
+        form_urlencoded::byte_serialize(OWNER_ARN.as_bytes()).collect::<String>()
+    );
+
+    match aws.decide(STS, &signed(), Some(body.as_bytes())) {
+        Decision::Assume(answer) => {
+            assert_eq!(answer.source.name(), "prod");
+            assert_eq!(answer.rule.name(), "owner");
+        }
+        other => panic!("the AssumeRole was not answered: {other:?}"),
+    }
+}
+
+#[test]
+fn an_assumed_role_cannot_take_a_rule_that_takes_over_as_its_source() {
+    let err = AwsRule::from_sections(
+        &[spec("prod", Some(DUMMY)), admin()],
+        &[],
+        &[owner("prod-admin")],
+        &[],
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&err, AwsRuleError::UnknownSource { from, .. } if from == "prod-admin"),
+        "{err}"
+    );
+    assert!(err.is_assume_role());
 }

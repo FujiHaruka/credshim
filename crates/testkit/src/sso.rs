@@ -280,7 +280,7 @@ impl MockSso {
     }
 }
 
-fn random(prefix: &str) -> String {
+pub(crate) fn random(prefix: &str) -> String {
     let mut raw = [0u8; 24];
     getrandom::fill(&mut raw).unwrap();
     format!("{prefix}{}", hex::encode(raw))

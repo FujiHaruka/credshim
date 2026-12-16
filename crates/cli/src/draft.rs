@@ -151,6 +151,24 @@ pub fn destinations(config: &Config) -> String {
         eks_tokens(&mut out, role.eks_clusters.as_deref());
         switch(&mut out, role.off_by_default, role.takes_over.as_deref());
     }
+    for role in &config.aws_assume_roles {
+        let _ = writeln!(
+            out,
+            "  aws_assume_role {:?}: role {} assumed with the credentials of {:?} -> {}",
+            role.name,
+            role.role_arn,
+            role.source,
+            aws_reach(role.services.as_deref())
+        );
+        aws_scope(
+            &mut out,
+            role.services.as_deref(),
+            role.regions.as_deref(),
+            role.operations.as_deref(),
+            &role.limits,
+        );
+        eks_tokens(&mut out, role.eks_clusters.as_deref());
+    }
     for key in &config.ssh_keys {
         let _ = writeln!(
             out,

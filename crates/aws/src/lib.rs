@@ -1,7 +1,9 @@
+pub mod assume;
 pub mod auth;
 mod credential_operations;
 pub mod eks;
 pub mod hosts;
+mod ledger;
 pub mod operation;
 pub mod policy;
 pub mod refusal;
@@ -15,14 +17,18 @@ pub mod sso;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use credshim_core::{Limiter, OverLimit, Permit, Switches};
+use credshim_core::{Limiter, OverLimit, Permit, Switch, Switches};
 use http::request::Parts;
 
+pub use assume::{AssumeProvider, Assumed, AssumedUser};
 pub use auth::{AuthError, Scope, SigV4Auth};
 pub use hosts::{AWS_DOMAIN, BlockedHost, blocked, is_aws_host, is_passthrough_host};
-pub use policy::{Decision, Denial, Labels, Payload, Reason, Resign};
+pub use policy::{AssumeAnswer, Decision, Denial, Labels, Payload, Reason, Resign};
 pub use resign::{AwsCredentials, CredentialsError, ResignError, Signer, resign};
-pub use rule::{AwsKeySpec, AwsRule, AwsRuleError, AwsSsoRoleSpec, Source, SsoRole};
+pub use rule::{
+    AssumedRole, AwsAssumeRoleSpec, AwsKeySpec, AwsRule, AwsRuleError, AwsSsoRoleSpec, Source,
+    SsoRole,
+};
 pub use sso::{CredentialError, SsoOptions, SsoProvider, SsoSession, SsoSessionSpec};
 
 pub const DEFAULT_MAX_BODY: usize = 16 * 1024 * 1024;
@@ -32,6 +38,7 @@ pub struct Aws {
     rules: Vec<AwsRule>,
     signer: Signer,
     sso: Option<Arc<SsoProvider>>,
+    assume: Option<Arc<AssumeProvider>>,
     max_body: usize,
     limiter: Arc<Limiter>,
     switches: Arc<Switches>,
@@ -43,6 +50,7 @@ impl Aws {
             rules,
             signer,
             sso: None,
+            assume: None,
             max_body: DEFAULT_MAX_BODY,
             limiter: Arc::default(),
             switches: Arc::default(),
@@ -55,11 +63,28 @@ impl Aws {
     }
 
     pub fn is_on(&self, rule: &AwsRule) -> bool {
-        self.switches.allows(rule.switch())
+        self.off_switch(rule).is_none()
+    }
+
+    pub fn off_switch<'a>(&'a self, rule: &'a AwsRule) -> Option<&'a Switch> {
+        let source = rule.assumed_role().and_then(|role| {
+            self.rules
+                .iter()
+                .find(|candidate| candidate.name() == role.source)
+        });
+        std::iter::once(rule)
+            .chain(source)
+            .map(AwsRule::switch)
+            .find(|switch| !self.switches.allows(switch))
     }
 
     pub fn with_sso(mut self, sso: Arc<SsoProvider>) -> Self {
         self.sso = Some(sso);
+        self
+    }
+
+    pub fn with_assume(mut self, assume: Arc<AssumeProvider>) -> Self {
+        self.assume = Some(assume);
         self
     }
 
@@ -76,6 +101,30 @@ impl Aws {
         &self,
         rule: &AwsRule,
     ) -> Result<Arc<AwsCredentials>, CredentialError> {
+        match rule.source() {
+            Source::AssumeRole(_) => self.assumed(rule).await.map(|assumed| assumed.credentials),
+            Source::Static { .. } | Source::Sso(_) => self.direct_credentials(rule).await,
+        }
+    }
+
+    pub async fn assumed(&self, rule: &AwsRule) -> Result<Assumed, CredentialError> {
+        let missing = || CredentialError::NotLoaded(rule.name().to_string());
+        let role = rule.assumed_role().ok_or_else(missing)?;
+        let assume = self.assume.as_ref().ok_or_else(missing)?;
+        let source = self
+            .rules
+            .iter()
+            .find(|candidate| candidate.name() == role.source)
+            .ok_or_else(missing)?;
+        assume
+            .credentials(rule.name(), || self.direct_credentials(source))
+            .await
+    }
+
+    async fn direct_credentials(
+        &self,
+        rule: &AwsRule,
+    ) -> Result<Arc<AwsCredentials>, CredentialError> {
         let missing = || CredentialError::NotLoaded(rule.name().to_string());
         match rule.source() {
             Source::Static { .. } => self.signer.credentials(rule.name()).ok_or_else(missing),
@@ -86,7 +135,12 @@ impl Aws {
                     .credentials(rule.name())
                     .await
             }
+            Source::AssumeRole(_) => Err(missing()),
         }
+    }
+
+    pub fn assumed_from(&self, source: &AwsRule, role_arn: &str) -> Option<&AwsRule> {
+        rule::assumed_from(&self.rules, source.name(), role_arn)
     }
 
     pub fn admit(&self, rule: &AwsRule) -> Result<Permit, OverLimit> {

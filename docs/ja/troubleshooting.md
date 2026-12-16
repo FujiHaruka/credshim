@@ -89,11 +89,11 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `deny`
 
-403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由（認証情報を発行する操作、ルールの `services`・`regions` の外のサービスやリージョンなど）と、リクエストのサービス・リージョン・操作が出る。ルールが何を許可しているかは、ルールを読んで確かめる（[ルールを読む](configuration.md#ルールを読む)）。
+403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由（認証情報を発行する操作、ルールの `services`・`regions` の外のサービスやリージョン、セッションを変えるパラメータを付けた `[[aws_assume_role]]` の `sts:AssumeRole` など）と、リクエストのサービス・リージョン・操作が出る。ルールが何を許可しているかは、ルールを読んで確かめる（[ルールを読む](configuration.md#ルールを読む)）。
 
 ### `not_allowed`
 
-403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。AWS はメッセージに、操作を `operations` の書き方（`<サービス>:<操作>`）で出す。リクエストを `/etc/credshim/policy.txt` のルールと見比べる（お試し構成では `credshim config policy <設定ファイル>`。[ルールを読む](configuration.md#ルールを読む)）。許可するべきものなら、CredShim を管理する人に、ルールの許可リストへ足すよう頼む。
+403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`。`--role-arn` を付けたなら、ロールは `source` がそのルールである `[[aws_assume_role]]` の `role_arn` でなければならない）の外。AWS はメッセージに、操作を `operations` の書き方（`<サービス>:<操作>`）で出す。リクエストを `/etc/credshim/policy.txt` のルールと見比べる（お試し構成では `credshim config policy <設定ファイル>`。[ルールを読む](configuration.md#ルールを読む)）。許可するべきものなら、CredShim を管理する人に、ルールの許可リストへ足すよう頼む。
 
 ### `off`
 
@@ -109,7 +109,7 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `error`
 
-500 か 502。CredShim 自身の処理ができなかった。ルールの秘密が登録されていない・空、AWS SSO のロールの認証情報を取れなかった（`credshim aws sso login` が要るときはメッセージがそう言う）、再署名できなかった、上流が圧縮した応答を返して秘密を消せなかった、のどれか。
+403・500・502 のどれか。CredShim 自身の処理ができなかった。ルールの秘密が登録されていない・空、AWS SSO のロールの認証情報を取れなかった（`credshim aws sso login` が要るときはメッセージがそう言う）、`[[aws_assume_role]]` のロールを STS が引き受けさせなかった（403 `CredShimAssumeRoleRefused`。STS のコードとメッセージ付き。ロールの信頼ポリシーが元を許していないときなど）か STS につながらなかった（502 `CredShimAssumeRoleUnavailable`）、再署名できなかった、上流が圧縮した応答を返して秘密を消せなかった、のどれか。
 
 ### `upstream`
 

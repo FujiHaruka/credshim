@@ -98,7 +98,7 @@ pub struct Injector {
     secrets: Secrets,
     tokens: Option<Arc<dyn TokenResolver>>,
     also_scrub: Vec<(SecretString, String)>,
-    scrub_source: Option<Arc<dyn ScrubSource>>,
+    scrub_sources: Vec<Arc<dyn ScrubSource>>,
     scrubber: Mutex<Option<(u64, Arc<Scrubber>)>>,
     limiter: Arc<Limiter>,
     switches: Arc<Switches>,
@@ -123,7 +123,7 @@ impl Injector {
             secrets,
             tokens: None,
             also_scrub: Vec::new(),
-            scrub_source: None,
+            scrub_sources: Vec::new(),
             scrubber: Mutex::default(),
             limiter: Arc::default(),
             switches: Arc::default(),
@@ -141,7 +141,7 @@ impl Injector {
     }
 
     pub fn with_scrub_source(mut self, source: Arc<dyn ScrubSource>) -> Self {
-        self.scrub_source = Some(source);
+        self.scrub_sources.push(source);
         self
     }
 
@@ -202,9 +202,9 @@ impl Injector {
             .as_ref()
             .map_or(0, |tokens| tokens.generation())
             .wrapping_add(
-                self.scrub_source
-                    .as_ref()
-                    .map_or(0, |source| source.generation()),
+                self.scrub_sources
+                    .iter()
+                    .fold(0, |sum: u64, source| sum.wrapping_add(source.generation())),
             );
         let mut cached = self
             .scrubber
@@ -227,11 +227,11 @@ impl Injector {
             };
             Some((secret, rule.dummy()))
         });
-        let sourced = self
-            .scrub_source
-            .as_ref()
-            .map(|source| source.pairs())
-            .unwrap_or_default();
+        let sourced: Vec<_> = self
+            .scrub_sources
+            .iter()
+            .flat_map(|source| source.pairs())
+            .collect();
         let extra = self
             .also_scrub
             .iter()

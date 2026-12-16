@@ -156,21 +156,33 @@ pub fn token(
     )))
 }
 
-pub fn expiration(issued: SystemTime) -> String {
-    OffsetDateTime::from(issued + TOKEN_LIFETIME)
+pub fn expiration(issued: SystemTime, credentials_expire: Option<SystemTime>) -> String {
+    let expires = credentials_expire.map_or(issued + TOKEN_LIFETIME, |until| {
+        until.min(issued + TOKEN_LIFETIME)
+    });
+    utc_timestamp(expires)
+}
+
+pub(crate) fn utc_timestamp(at: SystemTime) -> String {
+    OffsetDateTime::from(at)
         .format(format_description!(
             "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
         ))
         .unwrap_or_default()
 }
 
-pub fn exec_credential(token: &SecretString, api_version: ApiVersion, issued: SystemTime) -> Bytes {
+pub fn exec_credential(
+    token: &SecretString,
+    api_version: ApiVersion,
+    issued: SystemTime,
+    credentials_expire: Option<SystemTime>,
+) -> Bytes {
     let credential = serde_json::json!({
         "kind": "ExecCredential",
         "apiVersion": api_version.as_str(),
         "spec": {},
         "status": {
-            "expirationTimestamp": expiration(issued),
+            "expirationTimestamp": expiration(issued, credentials_expire),
             "token": token.expose_secret(),
         },
     });

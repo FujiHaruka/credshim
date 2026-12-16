@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use credshim_aws::eks::ApiVersion;
-use credshim_mitm::{EksToken, TokenRequest};
+use credshim_mitm::{EksToken, ProbeError, TokenRequest};
 use secrecy::ExposeSecret;
 
 pub const TOPIC: &str = "aws#amazon-eks";
@@ -16,6 +16,7 @@ pub struct GetToken<'a> {
     pub cluster_name: &'a str,
     pub region: Option<&'a str>,
     pub profile: Option<&'a str>,
+    pub role_arn: Option<&'a str>,
 }
 
 pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
@@ -36,6 +37,7 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
         cluster: args.cluster_name.to_string(),
         region,
         api_version: api_version(var("KUBERNETES_EXEC_INFO").as_deref()),
+        role_arn: args.role_arn.map(str::to_string),
     };
     let answer = credshim_mitm::fetch_eks_token(
         proxy,
@@ -45,7 +47,14 @@ pub async fn get_token(args: &GetToken<'_>) -> anyhow::Result<()> {
         &request,
         TIMEOUT,
     )
-    .await?;
+    .await;
+    let answer = match answer {
+        Err(err @ ProbeError::RoleIgnored) => bail!(
+            "{err}; restart it: {}",
+            crate::handoff::Handoff::current().restart()
+        ),
+        answer => answer?,
+    };
     match answer {
         EksToken::Issued(credential) => {
             if !is_exec_credential(credential.expose_secret()) {
@@ -174,7 +183,8 @@ fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
         }
         if let Some(name) = line
             .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
+            .and_then(|rest| rest.rsplit_once(']'))
+            .map(|(name, _)| name)
         {
             current = Some(name.split_whitespace().collect::<Vec<_>>().join(" "));
             continue;
@@ -240,6 +250,22 @@ mod tests {
         assert_eq!(
             files.value("default", "region").as_deref(),
             Some("eu-west-1")
+        );
+    }
+
+    #[test]
+    fn text_after_a_section_header_does_not_hide_the_section() {
+        let files = AwsFiles {
+            credentials: None,
+            config: Some(
+                "[profile dev]\nregion = eu-west-1\n\n[profile prd]  ; production\naws_access_key_id = CREDSHIMAWSPRD\n"
+                    .into(),
+            ),
+        };
+        assert_eq!(files.value("dev", "aws_access_key_id"), None);
+        assert_eq!(
+            files.value("prd", "aws_access_key_id").as_deref(),
+            Some("CREDSHIMAWSPRD")
         );
     }
 

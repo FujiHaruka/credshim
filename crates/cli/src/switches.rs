@@ -47,6 +47,12 @@ pub fn defaults(config: &Config) -> anyhow::Result<BTreeMap<String, State>> {
                 .aws_sso_roles
                 .iter()
                 .map(|role| ("aws_sso_role", &role.name, role.off_by_default)),
+        )
+        .chain(
+            config
+                .aws_assume_roles
+                .iter()
+                .map(|role| ("aws_assume_role", &role.name, false)),
         );
     let mut defaults: BTreeMap<String, (&str, State)> = BTreeMap::new();
     for (kind, name, off_by_default) in entries {

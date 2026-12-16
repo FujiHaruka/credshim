@@ -111,8 +111,8 @@ impl Sources {
                     .flat_map(|(aws, _)| aws.signer().scrub_pairs())
                     .collect(),
             );
-        if let Some((_, Some(sso))) = &aws {
-            injector = injector.with_scrub_source(sso.clone());
+        for source in aws.iter().flat_map(|(_, sources)| sources) {
+            injector = injector.with_scrub_source(source.clone());
         }
         let aws = aws.map(|(aws, _)| {
             aws.with_limiter(self.aws_limiter.clone())

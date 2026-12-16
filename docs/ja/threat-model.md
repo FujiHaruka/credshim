@@ -61,7 +61,8 @@ SSO のロールでは、SSO のログインを CredShim が行う。`credshim a
 | --- | --- |
 | `~/.aws` の credentials を読む | ダミーのアクセスキーしか無い。本物は秘密ストアとプロキシのメモリだけ |
 | ダミーのアクセスキーで署名した要求を AWS 以外のホストへ送る | `amazonaws.com` 配下以外でダミーが見つかれば403（平文 HTTP も同じ）。本物での署名は、スコープのサービスのエンドポイント宛てにしか行わない。API Gateway など利用者のバックエンドに届くエンドポイントは明示したときだけ。EKS クラスタの API エンドポイントは `amazonaws.com` 配下だがトンネルなので、クライアントがダミーで署名したベアラートークン（`aws eks get-token`）は検査されずにクラスタへ届く。中身はダミーのアクセスキー ID とダミーのシークレットでの署名だけなので、本物の値は漏れず、クラスタはこれを拒否する。本物のトークンは `credshim aws eks get-token` からしか得られない（EKS クラスタのトークンの行を参照） |
-| 束縛先の API で新しい認証情報を発行させ、応答から本物の値を得る | botocore のモデルから抜き出した、応答に `SecretAccessKey` か `SessionToken` を含む37操作を拒否。Query の `Action` はクエリ文字列とボディの両方、JSON は `X-Amz-Target`、rpc-v2-cbor はパス、REST はメソッドとパスのテンプレートで判定する |
+| 束縛先の API で新しい認証情報を発行させ、応答から本物の値を得る | botocore のモデルから抜き出した、応答に `SecretAccessKey` か `SessionToken` を含む37操作を拒否。Query の `Action` はクエリ文字列とボディの両方、JSON は `X-Amz-Target`、rpc-v2-cbor はパス、REST はメソッドとパスのテンプレートで判定する。例外は次の行だけ |
+| プロキシ経由でロールを引き受け、その一時的な認証情報を得る | 引き受けられるのは `[[aws_assume_role]]` に書いたロールだけで、その `source` のルールからだけ、`RoleArn`・`RoleSessionName`・`DurationSeconds` だけを付けたときだけ（セッションを変えるパラメータは無視せず拒否する）。STS にはプロキシが自分で頼み、クライアントには `[[aws_assume_role]]` のダミーのアクセスキーと、ダミーのシークレットとセッショントークンで答える。本物の一時的な認証情報はプロキシのメモリにだけ置き、直近2世代までスクラブの対象に加える。クライアントに届くのは、`[[aws_assume_role]]` に書いたクラスタの EKS のトークンの中だけ（EKS クラスタのトークンの行を参照）。引き受けたロールからさらに引き受けるのは拒否する。CloudTrail のセッション名は設定で決まる |
 | 署名の要らない API（SSO OIDC のデバイス認可、SSO ポータル、`AssumeRoleWithWebIdentity`・`AssumeRoleWithSAML`、`GetCredentialsForIdentity`、`aws login`）で自分で認証情報を得る、人間に承認させる | ルールと無関係に拒否。SSO OIDC（`oidc.<リージョン>`。公開鍵を配るだけの EKS の OIDC 発行元 `oidc.eks.<リージョン>` は対象外）、SSO ポータル、signin はホストごと CONNECT の段階で（AWS の設定が無くても）、STS と Cognito Identity の操作は MITM したうえで操作名で。効くのはプロキシを通る通信だけで、推奨構成では開発ユーザーがプロキシの環境変数を消せば、これらのホストへ直接つながる（SSO のログインを自分で実行する行を参照） |
 | AWS の応答に本物のキーをエコーさせる | 本物のアクセスキー ID とシークレットをスクラブ対象に加える |
 | 署名付きチャンク（`STREAMING-AWS4-HMAC-SHA256-PAYLOAD`）でプロキシの知らない署名を続けさせる | 拒否 |

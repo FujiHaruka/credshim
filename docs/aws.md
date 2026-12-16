@@ -8,9 +8,9 @@ The commands on this page are for the recommended setup. `$user`, `$bin`, and `c
 
 ## What does not work
 
-- Operations that issue credentials (37 operations, such as `sts:AssumeRole`, `GetSessionToken`, `iam:CreateAccessKey`, and `s3:CreateSession`) are denied regardless of the rules, because the response would contain real credentials.
+- Operations that issue credentials (37 operations, such as `sts:AssumeRole`, `GetSessionToken`, `iam:CreateAccessKey`, and `s3:CreateSession`) are denied regardless of the rules, because the response would contain real credentials. The one exception is `sts:AssumeRole` of a role named in an `[[aws_assume_role]]`, which the proxy answers with dummies ([Assumed roles](#assumed-roles)).
 - Connections to the SSO OIDC, SSO portal, and `aws login` signin hosts are always denied, even with no AWS configuration. So `aws sso login` does not work (use `credshim aws sso login` instead).
-- Profiles that use AssumeRole, client-side signing such as `aws s3 presign`, and S3 Express One Zone do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each.
+- Client-side signing such as `aws s3 presign`, and S3 Express One Zone, do not work. For several accounts or roles, add one `[[aws_key]]` or `[[aws_sso_role]]` for each, and an `[[aws_assume_role]]` for each role that is reached with AssumeRole.
 - EKS cluster API endpoints and the EKS OIDC issuer are passed through untouched, so Terraform and `kubectl` reach them with the cluster's own certificate. The cluster token from `aws eks get-token` is signed on the client side with the dummy, so the cluster answers 401 (unauthorized) to it. Get the token from `credshim aws eks get-token` instead ([Amazon EKS](#amazon-eks)).
 
 ## Static access keys
@@ -133,6 +133,37 @@ credshim-svc disable prod-admin      # end it early
 - A denial from the weak role comes from AWS (`AccessDenied`), not from CredShim, so it has no `credshim-error`. When an `AccessDenied` names the read-only role, ask the person to run the `enable` command. `credshim switches` shows whether `prod-admin` is on.
 - Everything else about switches is in [Configuration](configuration.md#switches).
 
+## Assumed roles
+
+When a role is reached with `sts:AssumeRole` from a rule you already have (a Terraform provider's `assume_role` block, a profile with `role_arn` and `source_profile`, `aws eks get-token --role-arn`), add an `[[aws_assume_role]]` that names the role. The proxy assumes the role itself with the real credentials of the source rule, keeps the temporary credentials only in its memory, and fetches new ones 16 minutes before they expire (halfway through, for a `duration_seconds` under 32 minutes), so a client that refreshes 15 minutes ahead, as the Python SDK and the `aws` command do, gets credentials it keeps. The client never gets the real ones.
+
+- An `sts:AssumeRole` of the `role_arn`, signed with the source rule's dummy, is answered by the proxy and not sent to AWS. The answer has the `dummy_access_key_id` of the `[[aws_assume_role]]` as the access key ID, and dummy values as the secret access key and session token. Requests the client signs with them are re-signed with the role's real temporary credentials, as with any other rule.
+- `credshim aws eks get-token --role-arn <role_arn>` gets a cluster token signed with the role's credentials ([Amazon EKS](#amazon-eks)).
+- Only the roles named here can be assumed. An `sts:AssumeRole` of another role, from another rule, or signed with the dummy of an `[[aws_assume_role]]` (role chaining) is refused as before (`credential_operation`).
+
+```toml
+[[aws_assume_role]]
+name = "stg-eks-owner"
+dummy_access_key_id = "CREDSHIMAWS..."
+source = "aws-sso"                   # name of an [[aws_key]] or [[aws_sso_role]]
+role_arn = "arn:aws:iam::123456789012:role/stg-EKSOwnerRole"
+role_session_name = "credshim-stg-eks-owner"   # default: credshim-<name>
+duration_seconds = 3600              # default 3600 (900..=43200)
+eks_clusters = ["stg-eks"]           # services, regions, operations, and limits work as for other rules
+```
+
+- `role_session_name` is the session name AWS records in CloudTrail. The one the client sends is not used, because every client shares one set of temporary credentials.
+- A role assumed from an SSO role is role chaining, which AWS limits to one hour, so keep the default `duration_seconds` for an `[[aws_sso_role]]` source.
+- An `sts:AssumeRole` a client sends is checked as a call of the source rule: its `services`, `regions`, `operations`, and `limits` apply. With an `operations` list, add `sts:AssumeRole`. The `[[aws_assume_role]]`'s own `services`, `regions`, `operations`, `limits`, and `eks_clusters` apply to the requests signed with its dummy and to `credshim aws eks get-token --role-arn`. Those paths assume the role without a client `sts:AssumeRole`, so the source rule's filters do not gate them: the `[[aws_assume_role]]` itself is what allows the role, and removing it is how to take the role away.
+- The call may carry only `RoleArn`, `RoleSessionName`, and `DurationSeconds`. Parameters that change the session (`Policy`, `PolicyArns`, `Tags`, `TransitiveTagKeys`, `ExternalId`, `SerialNumber`, `TokenCode`, `SourceIdentity`, `ProvidedContexts`) get 403 (`assume_role_parameters`), because the shared credentials cannot follow them, and ignoring them would give the client more than it asked for.
+- The proxy asks STS in `us-east-1` (`cn-north-1` for an `aws-cn` role, `us-gov-west-1` for `aws-us-gov`). When STS refuses, for example because the role's trust policy does not allow the source, the request gets 403 `CredShimAssumeRoleRefused` with STS's code and message, and the audit log says `assume_role_refused`. When STS cannot be reached, it gets 502 `CredShimAssumeRoleUnavailable` (`assume_role_unavailable`). After a failure, the proxy waits 5 seconds before it asks STS again.
+- An `[[aws_assume_role]]` has a switch of its own, and is also off while its source rule is off ([Switches](configuration.md#switches)).
+- The `source` cannot be a rule with `takes_over`. While a rule that takes over the source is on, an `sts:AssumeRole` signed with the source's dummy is still checked against the source rule and the role is assumed with the source's credentials, as with EKS tokens ([Switching to a stronger role for a while](#switching-to-a-stronger-role-for-a-while)).
+- Each answered `sts:AssumeRole` is in the audit log with the decision `assume_role` and the name of the `[[aws_assume_role]]`.
+- `/etc/credshim/keys.env` has a profile for each `[[aws_assume_role]]` too, so a client can also use the role directly with that profile instead of assuming it. An `[[aws_assume_role]]` counts as an AWS rule there, so with one source rule and one assumed role, keys.env no longer sets `AWS_ACCESS_KEY_ID` and clients pick a profile with `AWS_PROFILE`, as with [two or more rules](#static-access-keys).
+
+Terraform and the `aws` command need no change. With `AWS_PROFILE` set to the source rule's profile, an `assume_role { role_arn = ... }` block in the AWS provider, and an `exec` of `aws eks get-token --role-arn ...` through the wrapper in [Amazon EKS](#amazon-eks), work as they are.
+
 ## Amazon EKS
 
 `aws eks get-token` makes the cluster token itself: it signs a `sts:GetCallerIdentity` URL with the access key it holds, and the cluster asks STS who signed it. A token signed with a dummy is refused, and the cluster endpoint is a tunnel whose certificate clients pin, so the proxy cannot swap the token on the way. Instead, `credshim aws eks get-token` asks the proxy for the token. The proxy signs it with the rule's real credentials and gives it to the client. This is the one place where the client gets a value made from the real credentials, so it is off unless the rule lists the cluster.
@@ -147,10 +178,11 @@ role_name = "Developer"
 eks_clusters = ["my-cluster"]        # names of the clusters this rule may get tokens for
 ```
 
-- The token works against the cluster without the proxy until it expires. The cluster accepts it for about 15 minutes, and the output says it expires in 14, as `aws eks get-token` does. It holds the real access key ID and, for an SSO role, the real session token, but not the secret access key. Its signature is good only for `sts:GetCallerIdentity` with that cluster name, so a cluster with the same name in another account or region also accepts it when the IAM identity has access there; give clusters distinct names, or limit the identity on the cluster side. See the [threat model](threat-model.md#aws-credentials).
+- The token works against the cluster without the proxy until it expires. The cluster accepts it for about 15 minutes, and the output says it expires in 14, as `aws eks get-token` does, or when the assumed role's credentials that signed it expire, if that is sooner. It holds the real access key ID and, for an SSO role or an assumed role, the real session token, but not the secret access key. Its signature is good only for `sts:GetCallerIdentity` with that cluster name, so a cluster with the same name in another account or region also accepts it when the IAM identity has access there; give clusters distinct names, or limit the identity on the cluster side. See the [threat model](threat-model.md#aws-credentials).
 - The proxy checks the request as a `sts:GetCallerIdentity` call in the cluster's region: `services`, `regions`, `operations`, and `limits` apply. With an `operations` list, add `sts:GetCallerIdentity` to it. A cluster that is not in `eks_clusters` gets 403 (`not_allowed`).
 - Every token is in the audit log with the decision `eks_token`, the rule, the cluster, and the region. The token itself is not logged.
 - `credshim config check` marks the rules that list clusters with `!!`.
+- For a role of an `[[aws_assume_role]]`, the token is signed with the role's credentials, and the role's `eks_clusters` must list the cluster. A `--role-arn` that is not the `role_arn` of an `[[aws_assume_role]]` whose `source` is the rule gets 403 (`not_allowed`, `role_not_assumable`).
 
 ```sh
 # developer session
@@ -161,6 +193,7 @@ credshim aws eks get-token --cluster-name my-cluster --region ap-northeast-1
 
 - The dummy access key ID picks the rule. It is looked up the way the `aws` command looks up keys: `AWS_ACCESS_KEY_ID`, then the profile (`--profile`, `AWS_PROFILE`, or `default`) in `AWS_SHARED_CREDENTIALS_FILE` (default `~/.aws/credentials`) and then in `AWS_CONFIG_FILE` (default `~/.aws/config`). `--profile` skips `AWS_ACCESS_KEY_ID`.
 - The region is `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, or the profile's `region`, in that order.
+- `--role-arn` gets the token as that role, as in `aws eks get-token`. The dummy access key still picks the source rule, and the role must be the `role_arn` of an `[[aws_assume_role]]` whose `source` is that rule ([Assumed roles](#assumed-roles)).
 - The command reaches the proxy through `HTTPS_PROXY` and trusts the CA in `AWS_CA_BUNDLE` (or `NODE_EXTRA_CA_CERTS`, then `SSL_CERT_FILE`). `/etc/credshim/env` sets all of them.
 - The output's `apiVersion` follows `KUBERNETES_EXEC_INFO`, as in `aws eks get-token` (default `client.authentication.k8s.io/v1beta1`).
 - A proxy older than the `credshim` command answers with the doctor report instead of a token, and the command stops with `the proxy did not answer with an ExecCredential`. Restart the proxy with `sudo $bin service install`.

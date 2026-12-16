@@ -13,30 +13,37 @@ use credshim_aws::eks::{self, ApiVersion};
 use crate::audit::{self, AwsLabels, Entry, Outcome};
 use crate::doctor::{self, DOCTOR_HOST, ProbeError};
 use crate::guide::{Topic, over_limit, refuse};
-use crate::intercept::credential_failure;
+use crate::intercept::{credential_failure, scrubbed_text};
 use crate::live::Live;
 use crate::proxy::{ProxyBody, full};
 
 pub const EKS_TOKEN_PATH: &str = "/aws/eks/token";
 const DUMMY_HEADER: &str = "x-credshim-aws-access-key-id";
+const ROLE_HEADER: &str = "x-credshim-role-arn";
 const CLUSTER: &str = "cluster";
 const REGION: &str = "region";
 const API_VERSION: &str = "api_version";
+const ROLE_ARN: &str = "role_arn";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenRequest {
     pub cluster: String,
     pub region: String,
     pub api_version: ApiVersion,
+    pub role_arn: Option<String>,
 }
 
 impl TokenRequest {
     fn path_and_query(&self) -> String {
-        let query = form_urlencoded::Serializer::new(String::new())
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        query
             .append_pair(CLUSTER, &self.cluster)
             .append_pair(REGION, &self.region)
-            .append_pair(API_VERSION, self.api_version.as_str())
-            .finish();
+            .append_pair(API_VERSION, self.api_version.as_str());
+        if let Some(role_arn) = &self.role_arn {
+            query.append_pair(ROLE_ARN, role_arn);
+        }
+        let query = query.finish();
         format!("{EKS_TOKEN_PATH}?{query}")
     }
 
@@ -71,10 +78,21 @@ impl TokenRequest {
                 format!("api_version must be one of {}", accepted.join(", "))
             })?,
         };
+        let role_arn = match value(ROLE_ARN) {
+            None => None,
+            Some(arn) if credshim_aws::rule::is_role_arn(arn) => Some(arn.to_string()),
+            Some(_) => {
+                return Err(
+                    "role_arn must be an IAM role ARN such as arn:aws:iam::123456789012:role/Name"
+                        .into(),
+                );
+            }
+        };
         Ok(Self {
             cluster: cluster.to_string(),
             region: region.to_string(),
             api_version,
+            role_arn,
         })
     }
 }
@@ -104,6 +122,15 @@ pub async fn fetch_eks_token(
     .await?;
     let body = String::from_utf8_lossy(&answer.body).into_owned();
     if answer.status == StatusCode::OK {
+        if let Some(role_arn) = &request.role_arn {
+            let echoed = answer
+                .headers
+                .get(ROLE_HEADER)
+                .and_then(|value| value.to_str().ok());
+            if echoed != Some(role_arn.as_str()) {
+                return Err(ProbeError::RoleIgnored);
+            }
+        }
         return Ok(EksToken::Issued(SecretString::from(body)));
     }
     Ok(EksToken::Refused {
@@ -161,7 +188,7 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default();
     let routing = live.current();
-    let Some((aws, rule)) = routing
+    let Some((aws, source)) = routing
         .services
         .aws
         .as_deref()
@@ -179,13 +206,31 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
             ),
         );
     };
+    let rule = match &request.role_arn {
+        None => source,
+        Some(role_arn) => match aws.assumed_from(source, role_arn) {
+            Some(assumed) => assumed,
+            None => {
+                let name = source.name().to_string();
+                tracing::warn!(rule = %name, %role_arn, cluster = %request.cluster, "EKS token refused: the role is not an aws_assume_role of the rule");
+                labels.reason = Reason::RoleNotAssumable.name();
+                let why = format!(
+                    "AWS rule {name}, role {role_arn}: {}",
+                    Reason::RoleNotAssumable.describe()
+                );
+                return (
+                    Outcome::NotAllowed(name),
+                    labels,
+                    refuse(StatusCode::FORBIDDEN, Topic::NotAllowed, why),
+                );
+            }
+        },
+    };
     let name = rule.name().to_string();
-    if !aws.is_on(rule) {
+    if let Some(switch) = aws.off_switch(rule) {
         tracing::warn!(rule = %name, cluster = %request.cluster, "EKS token refused: the rule is switched off");
         labels.reason = Reason::SwitchedOff.name();
-        let why = live
-            .guide()
-            .switched_off("AWS rule", &name, &rule.switch().name);
+        let why = live.guide().switched_off("AWS rule", &name, &switch.name);
         return (
             Outcome::Off(name),
             labels,
@@ -216,11 +261,21 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
             return (Outcome::Limited(name), labels, over_limit(&over, None));
         }
     };
-    let credentials = match aws.credentials(rule).await {
-        Ok(credentials) => credentials,
+    let looked_up = match rule.assumed_role() {
+        Some(_) => aws
+            .assumed(rule)
+            .await
+            .map(|assumed| (assumed.credentials, Some(assumed.expiration))),
+        None => aws
+            .credentials(rule)
+            .await
+            .map(|credentials| (credentials, None)),
+    };
+    let (credentials, credentials_expire) = match looked_up {
+        Ok(found) => found,
         Err(err) => {
-            tracing::warn!(rule = %name, error = %err, "no usable AWS credentials for the EKS token");
-            let why = err.to_string();
+            let why = scrubbed_text(&routing.services.injector, err.to_string());
+            tracing::warn!(rule = %name, error = %why, "no usable AWS credentials for the EKS token");
             let (reason, status, outcome) = credential_failure(&err, name);
             labels.reason = reason.name();
             return (outcome, labels, refuse(status, Topic::Error, why));
@@ -234,6 +289,7 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
                 &token,
                 request.api_version,
                 issued,
+                credentials_expire,
             )));
             let headers = response.headers_mut();
             headers.insert(
@@ -241,6 +297,11 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
                 HeaderValue::from_static("application/json"),
             );
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Some(role_arn) = &request.role_arn
+                && let Ok(value) = HeaderValue::from_str(role_arn)
+            {
+                headers.insert(ROLE_HEADER, value);
+            }
             (Outcome::Issued(name), labels, response)
         }
         Err(err) => {

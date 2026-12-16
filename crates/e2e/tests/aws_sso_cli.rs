@@ -111,7 +111,7 @@ impl Fixture {
                     role.clone(),
                     rule.dummy().to_string(),
                 )),
-                credshim_aws::Source::Static { .. } => None,
+                _ => None,
             })
             .collect();
         let store: Arc<dyn SecretStore> =

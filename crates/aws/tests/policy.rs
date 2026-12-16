@@ -1,6 +1,6 @@
 use credshim_aws::{
-    AuthError, AwsKeySpec, AwsRule, AwsRuleError, BlockedHost, Decision, Payload, Reason, Scope,
-    SigV4Auth, blocked, is_aws_host, is_passthrough_host,
+    AuthError, AwsAssumeRoleSpec, AwsKeySpec, AwsRule, AwsRuleError, BlockedHost, Decision,
+    Payload, Reason, Scope, SigV4Auth, blocked, is_aws_host, is_passthrough_host,
 };
 use http::Request;
 use http::request::Parts;
@@ -1150,4 +1150,289 @@ fn greedy_routes_dot_segments_bucket_labels_and_spoofed_names_never_hide_an_oper
         ),
         ["ListObjects"]
     );
+}
+
+const OWNER_ARN: &str = "arn:aws:iam::123456789012:role/stg-EKSOwnerRole";
+const OWNER_DUMMY: &str = "CREDSHIMDUMMYAWSKEYOWNERRL";
+
+fn assume_spec(name: &str, dummy: &str, source: &str, role_arn: &str) -> AwsAssumeRoleSpec {
+    AwsAssumeRoleSpec {
+        name: name.to_string(),
+        dummy_access_key_id: dummy.to_string(),
+        source: source.to_string(),
+        role_arn: role_arn.to_string(),
+        role_session_name: None,
+        duration_seconds: None,
+        services: None,
+        regions: None,
+        operations: None,
+        eks_clusters: None,
+        limits: Default::default(),
+    }
+}
+
+fn assume_rules(source: AwsKeySpec) -> Vec<AwsRule> {
+    AwsRule::from_sections(
+        &[source],
+        &[],
+        &[assume_spec("owner", OWNER_DUMMY, "dev", OWNER_ARN)],
+        &[],
+    )
+    .unwrap()
+}
+
+fn assume_form(extra: &str) -> Vec<u8> {
+    format!(
+        "Action=AssumeRole&Version=2011-06-15&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fstg-EKSOwnerRole&RoleSessionName=aws-go-sdk-1&DurationSeconds=900{extra}"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn assume_role_of_a_configured_role_from_its_source_is_answered() {
+    let rules = assume_rules(spec("dev", DUMMY));
+    let sts = "sts.ap-northeast-1.amazonaws.com";
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    let parts = signed("POST", "/", "sts", &form);
+    let Decision::Assume(answer) =
+        credshim_aws::policy::decide(&rules, sts, &parts, Some(assume_form("").as_slice()))
+    else {
+        panic!("AssumeRole was not answered");
+    };
+    assert_eq!(answer.source.name(), "dev");
+    assert_eq!(answer.rule.name(), "owner");
+    assert_eq!(answer.labels.operation.as_deref(), Some("AssumeRole"));
+    let role = answer.rule.assumed_role().unwrap();
+    assert_eq!(role.session_name, "credshim-owner");
+    assert_eq!(role.duration, std::time::Duration::from_secs(3600));
+    assert_eq!(role.sts_host(), "sts.us-east-1.amazonaws.com");
+}
+
+#[test]
+fn assume_role_outside_the_configuration_stays_a_credential_operation() {
+    let rules = assume_rules(spec("dev", DUMMY));
+    let sts = "sts.ap-northeast-1.amazonaws.com";
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    let parts = signed("POST", "/", "sts", &form);
+    for body in [
+        &b"Action=AssumeRole&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2FOther&RoleSessionName=s"[..],
+        b"Action=AssumeRole&RoleSessionName=s",
+        assume_form("&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fstg-EKSOwnerRole").as_slice(),
+        b"Action=GetSessionToken&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fstg-EKSOwnerRole",
+    ] {
+        assert_eq!(
+            reason(credshim_aws::policy::decide(&rules, sts, &parts, Some(body))),
+            Reason::CredentialOperation,
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    let mut chained = request(
+        "POST",
+        "/",
+        &[
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("x-amz-date", "20261001T010203Z"),
+        ],
+    );
+    chained.headers.insert(
+        "authorization",
+        authorization(OWNER_DUMMY, "ap-northeast-1", "sts")
+            .parse()
+            .unwrap(),
+    );
+    assert_eq!(
+        reason(credshim_aws::policy::decide(
+            &rules,
+            sts,
+            &chained,
+            Some(assume_form("").as_slice())
+        )),
+        Reason::CredentialOperation
+    );
+}
+
+#[test]
+fn assume_role_parameters_that_change_the_session_are_refused() {
+    let rules = assume_rules(spec("dev", DUMMY));
+    let sts = "sts.ap-northeast-1.amazonaws.com";
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    let parts = signed("POST", "/", "sts", &form);
+    for extra in [
+        "&Policy=%7B%7D",
+        "&PolicyArns.member.1.arn=arn%3Aaws%3Aiam%3A%3Aaws%3Apolicy%2FReadOnlyAccess",
+        "&Tags.member.1.Key=k&Tags.member.1.Value=v",
+        "&ExternalId=x",
+        "&SourceIdentity=me",
+    ] {
+        assert_eq!(
+            reason(credshim_aws::policy::decide(
+                &rules,
+                sts,
+                &parts,
+                Some(assume_form(extra).as_slice())
+            )),
+            Reason::AssumeRoleParameters,
+            "{extra}"
+        );
+    }
+}
+
+#[test]
+fn assume_role_follows_the_scope_of_the_source_rule() {
+    let sts = "sts.ap-northeast-1.amazonaws.com";
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    let parts = signed("POST", "/", "sts", &form);
+    let decide = |source: AwsKeySpec| {
+        let rules = assume_rules(source);
+        match credshim_aws::policy::decide(&rules, sts, &parts, Some(assume_form("").as_slice())) {
+            Decision::Assume(_) => Ok(()),
+            Decision::Deny(denial) => Err(denial.reason),
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(
+        decide(AwsKeySpec {
+            operations: Some(vec!["s3:GetObject".into()]),
+            ..spec("dev", DUMMY)
+        }),
+        Err(Reason::OperationNotAllowed)
+    );
+    assert_eq!(
+        decide(AwsKeySpec {
+            operations: Some(vec!["sts:AssumeRole".into()]),
+            ..spec("dev", DUMMY)
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        decide(AwsKeySpec {
+            services: Some(vec!["s3".into()]),
+            ..spec("dev", DUMMY)
+        }),
+        Err(Reason::ServiceNotAllowed)
+    );
+    assert_eq!(
+        decide(AwsKeySpec {
+            regions: Some(vec!["us-west-2".into()]),
+            ..spec("dev", DUMMY)
+        }),
+        Err(Reason::RegionNotAllowed)
+    );
+}
+
+#[test]
+fn aws_assume_role_sections_are_validated() {
+    let build = |assumed: AwsAssumeRoleSpec| {
+        AwsRule::from_sections(&[spec("dev", DUMMY)], &[], &[assumed], &[])
+    };
+    let valid = || assume_spec("owner", OWNER_DUMMY, "dev", OWNER_ARN);
+    assert!(build(valid()).is_ok());
+    assert_eq!(
+        build(AwsAssumeRoleSpec {
+            source: "missing".into(),
+            ..valid()
+        })
+        .unwrap_err(),
+        AwsRuleError::UnknownSource {
+            rule: "owner".into(),
+            from: "missing".into()
+        }
+    );
+    for arn in [
+        "arn:aws:iam::12345678901:role/x",
+        "arn:aws:sts::123456789012:assumed-role/x/y",
+        "arn:aws:iam::123456789012:user/x",
+        "arn:aws:iam::123456789012:role/",
+        "arn:other:iam::123456789012:role/x",
+        "arn:aws:iam::123456789012:role/bad name",
+    ] {
+        assert_eq!(
+            build(AwsAssumeRoleSpec {
+                role_arn: arn.into(),
+                ..valid()
+            })
+            .unwrap_err(),
+            AwsRuleError::InvalidRoleArn("owner".into()),
+            "{arn}"
+        );
+    }
+    for arn in [
+        "arn:aws:iam::123456789012:role/path/to/Name",
+        "arn:aws-cn:iam::123456789012:role/x",
+        "arn:aws-us-gov:iam::123456789012:role/x",
+    ] {
+        assert!(
+            build(AwsAssumeRoleSpec {
+                role_arn: arn.into(),
+                ..valid()
+            })
+            .is_ok(),
+            "{arn}"
+        );
+    }
+    assert_eq!(
+        build(AwsAssumeRoleSpec {
+            role_session_name: Some("x".into()),
+            ..valid()
+        })
+        .unwrap_err(),
+        AwsRuleError::InvalidSessionName("owner".into())
+    );
+    for seconds in [899, 43201] {
+        assert_eq!(
+            build(AwsAssumeRoleSpec {
+                duration_seconds: Some(seconds),
+                ..valid()
+            })
+            .unwrap_err(),
+            AwsRuleError::InvalidDuration("owner".into())
+        );
+    }
+    assert_eq!(
+        AwsRule::from_sections(
+            &[spec("dev", DUMMY)],
+            &[],
+            &[valid(), assume_spec("owner-again", OTHER, "dev", OWNER_ARN)],
+            &[],
+        )
+        .unwrap_err(),
+        AwsRuleError::DuplicateAssumedRole("owner".into(), "owner-again".into())
+    );
+    assert_eq!(
+        AwsRule::from_sections(
+            &[spec("dev", DUMMY)],
+            &[],
+            &[
+                valid(),
+                assume_spec(
+                    "chained",
+                    OTHER,
+                    "owner",
+                    "arn:aws:iam::123456789012:role/x"
+                )
+            ],
+            &[],
+        )
+        .unwrap_err(),
+        AwsRuleError::UnknownSource {
+            rule: "chained".into(),
+            from: "owner".into()
+        }
+    );
+    let china = AwsRule::from_sections(
+        &[spec("dev", DUMMY)],
+        &[],
+        &[AwsAssumeRoleSpec {
+            role_arn: "arn:aws-cn:iam::123456789012:role/x".into(),
+            role_session_name: Some("ci@example.com".into()),
+            duration_seconds: Some(900),
+            ..valid()
+        }],
+        &[],
+    )
+    .unwrap();
+    let role = china[1].assumed_role().unwrap();
+    assert_eq!(role.sts_host(), "sts.cn-north-1.amazonaws.com.cn");
+    assert_eq!(role.session_name, "ci@example.com");
 }
