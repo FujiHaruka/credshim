@@ -3,6 +3,7 @@ set -uo pipefail
 
 state=${CREDSHIM_STATE:-/var/lib/credshim}
 agent=${CREDSHIM_AGENT_DIR:-/var/lib/credshim-ssh}
+view=${CREDSHIM_VIEW_DIR:-/var/lib/credshim-view}
 public=${CREDSHIM_PUBLIC:-/etc/credshim}
 addr=${CREDSHIM_ADDR:-127.0.0.1:8787}
 failures=0
@@ -87,6 +88,12 @@ if [[ -S $agent/agent.sock ]]; then
 else
   echo "SKIP  no ssh agent socket in $agent (no [[ssh_key]] rules)"
 fi
+if [[ -S $view/view.sock ]]; then
+  check "view socket directory $view is not writable" immutable_path "$view"
+  check "view socket, which shows the rules and the audit log, is owned by $service_user" test "$(owner_of "$view/view.sock")" = "$service_user"
+else
+  echo "SKIP  no view socket in $view (no [view] section, so no credshim dashboard)"
+fi
 check "public CA certificate is readable" test -r "$public/ca.pem"
 check "trust bundle is readable" test -r "$public/bundle.pem"
 check "shell environment file is readable" test -r "$public/env"
@@ -117,6 +124,9 @@ check "shell environment points AWS_CA_BUNDLE at the readable trust bundle" \
 check "shell environment points NIX_SSL_CERT_FILE at the trust bundle" test "$(env_value NIX_SSL_CERT_FILE)" = "$public/bundle.pem"
 nix_config_from_env() { env -u NIX_CONFIG sh -c ". '$public/env' && printf %s \"\$NIX_CONFIG\""; }
 check "shell environment sets Nix's ssl-cert-file to the trust bundle" test "$(nix_config_from_env)" = "ssl-cert-file = $public/bundle.pem"
+if grep -q '^export CREDSHIM_VIEW_SOCKET=' "$public/env"; then
+  check "shell environment points CREDSHIM_VIEW_SOCKET at the view socket" test "$(env_value CREDSHIM_VIEW_SOCKET)" = "$view/view.sock"
+fi
 if grep -q '^export SSH_AUTH_SOCK=' "$public/env"; then
   check "shell environment points SSH_AUTH_SOCK at the agent socket" test "$(env_value SSH_AUTH_SOCK)" = "$agent/agent.sock"
 fi

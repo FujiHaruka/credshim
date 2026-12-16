@@ -9,6 +9,7 @@
 - [SSH agent](ssh.md)
 - [GitHub CLI (gh)](github.md)
 - [Container isolation](container.md)
+- [Dashboard](dashboard.md)
 - [Troubleshooting](troubleshooting.md)
 - [Coding agents](agents.md)
 - [Threat model and design principles](threat-model.md)

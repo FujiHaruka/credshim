@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CredShim dashboard</title>
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">CredShim <span class="muted">dashboard</span></div>
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="refusals" aria-selected="true">Refusals <span class="count" id="refusal-count"></span></button>
+    <button role="tab" data-tab="activity" aria-selected="false">Activity</button>
+    <button role="tab" data-tab="rules" aria-selected="false">Rules</button>
+    <button role="tab" data-tab="switches" aria-selected="false">Switches</button>
+  </nav>
+  <div class="live"><span class="dot" id="live-dot"></span><span id="live-text">connecting</span></div>
+</header>
+
+<div class="banner hidden" id="banner"></div>
+
+<main>
+  <section id="tab-refusals" class="tab">
+    <div class="note">
+      Requests CredShim refused, grouped by why. A request that failed but is not here was refused by the
+      service itself (for AWS, by IAM or the SSO permission set), not by CredShim.
+    </div>
+    <div class="toolbar">
+      <input type="search" id="refusal-filter" placeholder="Filter: rule, host, operation, or a credshim-request-id">
+    </div>
+    <div class="split">
+      <div class="list" id="refusal-groups"></div>
+      <div class="detail" id="refusal-detail"><p class="muted">Pick a refusal to see why, and what a rule would have to allow.</p></div>
+    </div>
+  </section>
+
+  <section id="tab-activity" class="tab hidden">
+    <div class="toolbar">
+      <div class="chips" id="activity-kinds">
+        <button data-kind="all" aria-pressed="true">All</button>
+        <button data-kind="refused" aria-pressed="false">Refused</button>
+        <button data-kind="used" aria-pressed="false">Used a key</button>
+        <button data-kind="pass" aria-pressed="false">Passed</button>
+      </div>
+      <input type="search" id="activity-filter" placeholder="Filter">
+      <label class="follow"><input type="checkbox" id="follow" checked> Follow</label>
+    </div>
+    <div class="table-wrap">
+      <table class="log">
+        <thead><tr><th>Time</th><th>Decision</th><th>Status</th><th>Request</th><th>Rule</th><th>AWS</th></tr></thead>
+        <tbody id="activity-rows"></tbody>
+      </table>
+    </div>
+    <div class="detail drawer hidden" id="activity-detail"></div>
+  </section>
+
+  <section id="tab-rules" class="tab hidden">
+    <div class="note">The running proxy's rules: where each real key may go and what each rule allows. They name secrets but hold no secret or dummy value. Lines marked ⚠ are worth a second look.</div>
+    <div class="toolbar"><input type="search" id="rule-filter" placeholder="Filter rules"></div>
+    <div class="cards" id="rule-cards"></div>
+  </section>
+
+  <section id="tab-switches" class="tab hidden">
+    <div class="note">Anyone may turn a rule off for a while; that only takes access away. Turning one on is for the admin, in their own terminal: the command is shown for each rule.</div>
+    <div class="table-wrap">
+      <table class="switches">
+        <thead><tr><th>Rule</th><th>Now</th><th>By default</th><th>Until</th><th>Reason</th><th></th></tr></thead>
+        <tbody id="switch-rows"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<dialog id="off-dialog">
+  <form method="dialog" id="off-form">
+    <h2>Turn <span id="off-name"></span> off</h2>
+    <label>For
+      <select id="off-for">
+        <option value="">until the admin turns it on (if it is on by default, pick a time)</option>
+        <option value="1800">30 minutes</option>
+        <option value="7200" selected>2 hours</option>
+        <option value="86400">1 day</option>
+        <option value="604800">7 days</option>
+      </select>
+    </label>
+    <label>Reason, for the audit log <input id="off-reason" maxlength="200"></label>
+    <p class="error hidden" id="off-error"></p>
+    <div class="actions">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="danger" id="off-ok">Turn off</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

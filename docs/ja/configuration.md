@@ -66,7 +66,7 @@ sudo $bin service reload
 
 | すぐ反映される | 再起動が要る（`sudo $bin service install`。処理中の接続は切れる） |
 | --- | --- |
-| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
+| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、`[view]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
 
 ## スイッチ
 
@@ -192,7 +192,7 @@ socket = "/var/lib/credshim/status.sock"
 - `credshim-svc tail --id <id>` は1件のリクエストの記録をすべて表示する。CredShim が止めた応答には、その id とこのコマンドが入る（[止められたリクエスト](troubleshooting.md#止められたリクエスト)）。
 - `credshim-svc status` はルールごとのカウンタを表示する。
 
-どちらにも秘密やダミーの値は出ない。どちらも専用ユーザーだけが読める場所にあるので、開発ユーザーからは見えない。
+どちらにも秘密やダミーの値は出ない。ファイルは専用ユーザーだけが読める場所に置いたままにする。監査ログ、カウンタ、ルールは、開発ユーザーとそのエージェントも閲覧用ソケットを通じて見てよい。`credshim dashboard` がブラウザで表示する（[ダッシュボード](dashboard.md)）。
 
 ```text
 2026-09-30T03:31:37.5Z inject      200 POST https://api.openai.com:443/v1/chat/completions [openai] via connect id=8d41c07a2b9e

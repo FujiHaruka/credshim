@@ -17,6 +17,7 @@ mod status;
 mod switch_endpoint;
 pub mod switchboard;
 pub mod upstream;
+mod view;
 
 pub use audit::{AUDIT_TARGET, Counts, Stats};
 pub use ca::{CaError, CertificateAuthority};
@@ -32,3 +33,4 @@ pub use switchboard::Switchboard;
 pub use upstream::Upstream;
 #[cfg(feature = "testing")]
 pub use upstream::{TESTING_HOOKS_MARKER, TestingHooks};
+pub use view::{MAX_AUDIT_ENTRIES, View, ViewAnswer, ViewRequest, ask_view, serve_view};
