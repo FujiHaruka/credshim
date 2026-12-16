@@ -160,11 +160,7 @@ impl Injector {
     }
 
     pub fn is_on(&self, switch: &crate::rule::Switch) -> bool {
-        self.switches.is_on(
-            &switch.name,
-            switch.off_by_default,
-            std::time::SystemTime::now(),
-        )
+        self.switches.allows(switch)
     }
 
     pub fn rules(&self) -> &RuleSet {

@@ -9,6 +9,7 @@ use anyhow::{Context, bail};
 use credshim_core::switch::{self, State, Status};
 use credshim_mitm::{ControlAnswer, ControlRequest};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
 use crate::config::Config;
 use crate::handoff::{Handoff, shell_word};
@@ -99,8 +100,8 @@ fn only_admin(config_path: Option<&Path>, change: &Change<'_>) -> anyhow::Error 
 }
 
 pub async fn disable(config_path: Option<&Path>, change: &Change<'_>) -> anyhow::Result<()> {
-    if let Some(socket) = reachable_socket(config_path).await {
-        let answer = ask_socket(&socket, &set_request(change, State::Off)).await?;
+    if let Some(stream) = reachable_socket(config_path).await {
+        let answer = ask(stream, &set_request(change, State::Off)).await?;
         return print_answer(answer);
     }
     let (proxy, ca_pem, ca_label) = proxy_and_ca()?;
@@ -119,7 +120,7 @@ pub async fn disable(config_path: Option<&Path>, change: &Change<'_>) -> anyhow:
 
 pub async fn list(config_path: Option<&Path>) -> anyhow::Result<()> {
     let answer = match reachable_socket(config_path).await {
-        Some(socket) => ask_socket(&socket, &ControlRequest::List).await?,
+        Some(stream) => ask(stream, &ControlRequest::List).await?,
         None => {
             let (proxy, ca_pem, ca_label) = proxy_and_ca()?;
             credshim_mitm::fetch_switches(proxy, &ca_pem, &ca_label, TIMEOUT)
@@ -160,17 +161,20 @@ fn admin_socket(config_path: Option<&Path>) -> anyhow::Result<Option<PathBuf>> {
     )
 }
 
-async fn reachable_socket(config_path: Option<&Path>) -> Option<PathBuf> {
+async fn reachable_socket(config_path: Option<&Path>) -> Option<UnixStream> {
     let config = crate::config::load(config_path).ok()?.config;
     let socket = config.status.socket?;
-    tokio::net::UnixStream::connect(&socket).await.ok()?;
-    Some(socket)
+    UnixStream::connect(&socket).await.ok()
 }
 
 async fn ask_socket(socket: &Path, request: &ControlRequest) -> anyhow::Result<ControlAnswer> {
-    let mut stream = tokio::net::UnixStream::connect(socket)
+    let stream = UnixStream::connect(socket)
         .await
         .with_context(|| format!("could not connect to {}", socket.display()))?;
+    ask(stream, request).await
+}
+
+async fn ask(mut stream: UnixStream, request: &ControlRequest) -> anyhow::Result<ControlAnswer> {
     stream
         .write_all(serde_json::to_string(request)?.as_bytes())
         .await?;
@@ -238,7 +242,7 @@ fn print_answer(answer: ControlAnswer) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn describe(status: &Status, now: u64) -> String {
+fn describe(status: &Status, now: u64) -> String {
     let mut line = format!("{} {}", status.name, status.state.name());
     match status.until {
         Some(until) => {

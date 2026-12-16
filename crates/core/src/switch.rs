@@ -4,6 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::rule::Switch;
+
 pub const MAX_ON: Duration = Duration::from_secs(24 * 60 * 60);
 pub const MAX_OFF: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const MAX_REASON_CHARS: usize = 200;
@@ -99,6 +101,10 @@ impl Switches {
             .unwrap_or(State::by_default(off_by_default));
         let state = active(inner.overrides.get(name), now).map_or(default, |o| o.state);
         state == State::On
+    }
+
+    pub fn allows(&self, switch: &Switch) -> bool {
+        self.is_on(&switch.name, switch.off_by_default, SystemTime::now())
     }
 
     pub fn set(

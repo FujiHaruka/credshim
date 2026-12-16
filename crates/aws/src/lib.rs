@@ -55,9 +55,7 @@ impl Aws {
     }
 
     pub fn is_on(&self, rule: &AwsRule) -> bool {
-        let switch = rule.switch();
-        self.switches
-            .is_on(&switch.name, switch.off_by_default, SystemTime::now())
+        self.switches.allows(rule.switch())
     }
 
     pub fn with_sso(mut self, sso: Arc<SsoProvider>) -> Self {
