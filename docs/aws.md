@@ -97,6 +97,41 @@ regions = ["ap-northeast-1"]
 - When the browser cannot come back to the computer that runs `login` (for example, the admin session is an SSH login from another computer), add `--use-device-code`. `login` then shows a URL and a code that you can approve in a browser anywhere, such as on a phone.
 - Allow only a page that opened in the admin session's browser right after you ran `login` there, or that you opened yourself from the URL that `login` printed. An agent can start a login of its own and open a page that looks the same in the developer user's browser, so never allow a login page that appears in the developer user's browser. With `--use-device-code`, do not approve a device code you do not recognize. See the [threat model](threat-model.md#aws-credentials).
 
+### Switching to a stronger role for a while
+
+Keep the everyday role weak, such as a read-only permission set, and let the admin switch the same dummy key to a stronger permission set for a limited time. Clients keep their profiles and Terraform keeps its pinned profile; only the role that CredShim signs with changes.
+
+```toml
+[[aws_sso_role]]
+name = "prod"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "ReadOnlyAccess"
+
+[[aws_sso_role]]
+name = "prod-admin"
+takes_over = "prod"                  # uses the dummy of "prod" while it is on
+off_by_default = true                # required with takes_over
+session = "sso"
+account_id = "123456789012"
+role_name = "AdministratorAccess"
+```
+
+```sh
+# admin session
+credshim-svc enable prod-admin --for 30m --reason "change the RDS parameter group"
+credshim-svc disable prod-admin      # end it early
+```
+
+- While `prod-admin` is on, requests with the dummy of `prod` are signed with `AdministratorAccess`. When it goes off, or its time runs out, the next request is signed with `ReadOnlyAccess` again. Each role has its own cached credentials.
+- While it is on, the request is checked against the `services`, `regions`, `operations`, and `limits` of `prod-admin`, not those of `prod`, and the audit log names `prod-admin`.
+- A rule with `takes_over` has no `dummy_access_key_id` of its own, must set `off_by_default = true`, and names an `[[aws_key]]` or `[[aws_sso_role]]` that has its own dummy. A rule can be taken over by one rule only. `[[aws_key]]` takes `takes_over` too.
+- If `prod` itself is off, its dummy is refused even while `prod-admin` is on.
+- `credshim aws eks get-token` always signs with `prod`, never with the role that takes over, because a cluster token works outside the proxy for about 15 minutes and would outlive the switch.
+- A denial from the weak role comes from AWS (`AccessDenied`), not from CredShim, so it has no `credshim-error`. When an `AccessDenied` names the read-only role, ask the person to run the `enable` command. `credshim switches` shows whether `prod-admin` is on.
+- Everything else about switches is in [Configuration](configuration.md#switches).
+
 ## Amazon EKS
 
 `aws eks get-token` makes the cluster token itself: it signs a `sts:GetCallerIdentity` URL with the access key it holds, and the cluster asks STS who signed it. A token signed with a dummy is refused, and the cluster endpoint is a tunnel whose certificate clients pin, so the proxy cannot swap the token on the way. Instead, `credshim aws eks get-token` asks the proxy for the token. The proxy signs it with the rule's real credentials and gives it to the client. This is the one place where the client gets a value made from the real credentials, so it is off unless the rule lists the cluster.

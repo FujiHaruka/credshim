@@ -20,6 +20,7 @@ pub(crate) enum Outcome {
     Resigned(String),
     Issued(String),
     NotAllowed(String),
+    Off(String),
     Limited(String),
     Misdirected,
     Failed(String),
@@ -37,6 +38,7 @@ impl Outcome {
             Outcome::Resigned(_) => "resign",
             Outcome::Issued(_) => "eks_token",
             Outcome::NotAllowed(_) => "not_allowed",
+            Outcome::Off(_) => "off",
             Outcome::Limited(_) => "limited",
             Outcome::Misdirected => "misdirected",
             Outcome::Failed(_) => "error",
@@ -53,6 +55,7 @@ impl Outcome {
             | Outcome::Resigned(rule)
             | Outcome::Issued(rule)
             | Outcome::NotAllowed(rule)
+            | Outcome::Off(rule)
             | Outcome::Limited(rule)
             | Outcome::Failed(rule) => rule.clone(),
             Outcome::Pass
@@ -108,6 +111,7 @@ pub struct Counts {
     pub exchanged: u64,
     pub denied: u64,
     pub not_allowed: u64,
+    pub off: u64,
     pub limited: u64,
     pub failed: u64,
 }
@@ -179,12 +183,13 @@ impl Stats {
             }
             let _ = write!(
                 out,
-                "\"{}\":{{\"injected\":{},\"exchanged\":{},\"denied\":{},\"not_allowed\":{},\"limited\":{},\"failed\":{}}}",
+                "\"{}\":{{\"injected\":{},\"exchanged\":{},\"denied\":{},\"not_allowed\":{},\"off\":{},\"limited\":{},\"failed\":{}}}",
                 name.escape_default(),
                 c.injected,
                 c.exchanged,
                 c.denied,
                 c.not_allowed,
+                c.off,
                 c.limited,
                 c.failed
             );
@@ -208,6 +213,7 @@ impl Stats {
             Outcome::Exchanged(name) => bump(name, |c| &mut c.exchanged),
             Outcome::Denied(name) => bump(name, |c| &mut c.denied),
             Outcome::NotAllowed(name) => bump(name, |c| &mut c.not_allowed),
+            Outcome::Off(name) => bump(name, |c| &mut c.off),
             Outcome::Limited(name) => bump(name, |c| &mut c.limited),
             Outcome::Failed(name) => bump(name, |c| &mut c.failed),
             Outcome::Pass

@@ -14,6 +14,8 @@ mod relay;
 mod scrub;
 mod sso_transport;
 mod status;
+mod switch_endpoint;
+pub mod switchboard;
 pub mod upstream;
 
 pub use audit::{AUDIT_TARGET, Counts, Stats};
@@ -24,7 +26,9 @@ pub use guide::{Details, Guide, Topic};
 pub use intercept::{Intercept, VerifiedTarget};
 pub use proxy::{BindError, Proxy, ProxyConfig, Reload, Reloader};
 pub use sso_transport::UpstreamTransport;
-pub use status::serve_status;
+pub use status::{ControlAnswer, ControlRequest, serve_status};
+pub use switch_endpoint::{fetch_switches, lower_switch};
+pub use switchboard::Switchboard;
 pub use upstream::Upstream;
 #[cfg(feature = "testing")]
 pub use upstream::{TESTING_HOOKS_MARKER, TestingHooks};

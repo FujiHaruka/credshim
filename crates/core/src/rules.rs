@@ -19,6 +19,7 @@ pub enum Decision<'r> {
     Pass,
     Inject(Vec<Edit<'r>>),
     Deny(&'r Rule),
+    Off(&'r Rule),
     NotAllowed(&'r Rule),
 }
 
@@ -67,7 +68,7 @@ impl RuleSet {
     }
 
     pub fn decide(&self, dest: Destination<'_>, parts: &Parts) -> Decision<'_> {
-        decide(&self.rules, dest, parts)
+        decide(&self.rules, dest, parts, |_| true)
     }
 
     pub fn first_dummy_in(&self, parts: &Parts) -> Option<&Rule> {
@@ -79,6 +80,7 @@ pub(crate) fn decide<'r>(
     rules: impl IntoIterator<Item = &'r Rule>,
     dest: Destination<'_>,
     parts: &Parts,
+    is_on: impl Fn(&Rule) -> bool,
 ) -> Decision<'r> {
     let mut edits: Vec<Edit<'r>> = Vec::new();
     for rule in rules {
@@ -93,6 +95,9 @@ pub(crate) fn decide<'r>(
             .peekable();
         if bound.peek().is_none() {
             return Decision::Deny(rule);
+        }
+        if !is_on(rule) {
+            return Decision::Off(rule);
         }
         for location in bound.flat_map(|binding| binding.locations()) {
             let hit = hits.iter().any(|hit| hit.is_at(location));

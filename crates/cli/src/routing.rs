@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use credshim_core::{BaseUrls, Injector, Limiter, Rule, RuleSet};
+use credshim_core::{BaseUrls, Injector, Limiter, Rule, RuleSet, Switches};
 use credshim_mitm::{CertificateAuthority, Intercept, Reload, Upstream};
 use credshim_oauth::OAuth;
 use credshim_secrets::{BackendConfig, SecretStore};
@@ -30,6 +30,7 @@ pub struct Sources {
     base_url_listener: bool,
     rule_limiter: Arc<Limiter>,
     aws_limiter: Arc<Limiter>,
+    switches: Arc<Switches>,
 }
 
 impl Sources {
@@ -48,7 +49,13 @@ impl Sources {
             base_url_listener: config.listen.base_url_addr.is_some(),
             rule_limiter: Arc::default(),
             aws_limiter: Arc::default(),
+            switches: Arc::default(),
         })
+    }
+
+    pub fn with_switches(mut self, switches: Arc<Switches>) -> Self {
+        self.switches = switches;
+        self
     }
 
     pub fn store(&mut self) -> anyhow::Result<Arc<dyn SecretStore>> {
@@ -98,6 +105,7 @@ impl Sources {
         let aws = crate::load_aws(config, &store, &self.upstream)?;
         let mut injector = Injector::new(rules, secrets)?
             .with_limiter(self.rule_limiter.clone())
+            .with_switches(self.switches.clone())
             .also_scrub(
                 aws.iter()
                     .flat_map(|(aws, _)| aws.signer().scrub_pairs())
@@ -106,7 +114,10 @@ impl Sources {
         if let Some((_, Some(sso))) = &aws {
             injector = injector.with_scrub_source(sso.clone());
         }
-        let aws = aws.map(|(aws, _)| aws.with_limiter(self.aws_limiter.clone()));
+        let aws = aws.map(|(aws, _)| {
+            aws.with_limiter(self.aws_limiter.clone())
+                .with_switches(self.switches.clone())
+        });
         for rule in injector.unscrubbable_rules() {
             tracing::warn!(
                 %rule,

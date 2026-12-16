@@ -97,6 +97,41 @@ regions = ["ap-northeast-1"]
 - ブラウザが `login` を実行しているコンピューターに戻れないとき（管理者のセッションが別のコンピューターからの SSH ログインのときなど）は、`--use-device-code` を付ける。`login` は、スマートフォンなどどこのブラウザでも承認できる URL とコードを表示する。
 - 許可するのは、管理者のセッションで `login` を実行した直後にそのセッションのブラウザに開いたページか、`login` が表示した URL から自分で開いたページだけ。エージェントは自分でログインを始めて、見た目が同じページを開発ユーザーのブラウザに開けるので、開発ユーザーのブラウザに出たログインのページは許可しない。`--use-device-code` では、覚えのないデバイスコードを承認しない。[脅威モデル](threat-model.md#aws-認証情報) を参照。
 
+### しばらく強いロールに切り替える
+
+普段のロールは読み取り専用の許可セットのように弱くしておき、管理者が期限付きで、同じダミーキーを強い許可セットに切り替えられるようにする。クライアントはプロファイルをそのまま使い、プロファイルを固定した Terraform もそのまま動く。変わるのは CredShim が署名に使うロールだけ。
+
+```toml
+[[aws_sso_role]]
+name = "prod"
+dummy_access_key_id = "CREDSHIMAWS..."
+session = "sso"
+account_id = "123456789012"
+role_name = "ReadOnlyAccess"
+
+[[aws_sso_role]]
+name = "prod-admin"
+takes_over = "prod"                  # オンの間は "prod" のダミーを引き継ぐ
+off_by_default = true                # takes_over には必須
+session = "sso"
+account_id = "123456789012"
+role_name = "AdministratorAccess"
+```
+
+```sh
+# 管理者のセッション
+credshim-svc enable prod-admin --for 30m --reason "RDS のパラメータグループを変える"
+credshim-svc disable prod-admin      # 早めに終える
+```
+
+- `prod-admin` がオンの間、`prod` のダミーのリクエストは `AdministratorAccess` で署名する。オフになるか期限が来ると、次のリクエストから `ReadOnlyAccess` に戻る。ロールごとに認証情報のキャッシュを持つ。
+- オンの間は、`prod` ではなく `prod-admin` の `services`・`regions`・`operations`・`limits` で確かめ、監査ログにも `prod-admin` が残る。
+- `takes_over` を書くルールは自分の `dummy_access_key_id` を持たず、`off_by_default = true` が必須。指す先は、自分のダミーを持つ `[[aws_key]]` か `[[aws_sso_role]]`。1つのルールを引き継げるのは1つのルールだけ。`[[aws_key]]` にも `takes_over` を書ける。
+- `prod` 自体がオフなら、`prod-admin` がオンでも、そのダミーは拒否する。
+- `credshim aws eks get-token` は、引き継ぐロールではなく常に `prod` で署名する。クラスタのトークンはプロキシの外で約15分使えるので、スイッチより長く残ってしまうため。
+- 弱いロールでの拒否は CredShim ではなく AWS が返す（`AccessDenied`）ので、`credshim-error` は付かない。`AccessDenied` が読み取り専用のロールを示していたら、人に `enable` のコマンドを頼む。`prod-admin` がオンかどうかは `credshim switches` で見られる。
+- スイッチのそのほかのことは [設定](configuration.md#スイッチ) にある。
+
 ## Amazon EKS
 
 `aws eks get-token` はクラスタ用のトークンを自分で作る。持っているアクセスキーで `sts:GetCallerIdentity` の URL に署名し、クラスタは誰が署名したかを STS に問い合わせる。ダミーで署名したトークンは拒否され、クラスタのエンドポイントはクライアントが証明書をピン留めするトンネルなので、プロキシが途中でトークンを差し替えることもできない。そこで `credshim aws eks get-token` がプロキシにトークンを頼む。プロキシはルールの本物の認証情報で署名し、クライアントに渡す。クライアントが本物の認証情報から作った値を受け取るのはここだけなので、ルールにクラスタを書かない限り発行しない。

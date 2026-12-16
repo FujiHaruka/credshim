@@ -230,6 +230,7 @@ fn static_dummies_may_not_use_issued_token_prefixes() {
             header: Some("authorization".to_string()),
             ..InjectSpec::default()
         },
+        off_by_default: false,
     };
 
     assert_eq!(
