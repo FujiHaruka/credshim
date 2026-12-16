@@ -92,8 +92,12 @@ impl Switches {
 
     pub fn is_on(&self, name: &str, off_by_default: bool, now: SystemTime) -> bool {
         let inner = self.lock();
-        let state = active(inner.overrides.get(name), now)
-            .map_or(State::by_default(off_by_default), |o| o.state);
+        let default = inner
+            .defaults
+            .get(name)
+            .copied()
+            .unwrap_or(State::by_default(off_by_default));
+        let state = active(inner.overrides.get(name), now).map_or(default, |o| o.state);
         state == State::On
     }
 

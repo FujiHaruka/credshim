@@ -16,6 +16,7 @@ use crate::status::ControlAnswer;
 
 const SWITCHES_PATH: &str = "/switches";
 const LOWER_PATH: &str = "/switches/off";
+const CLIENT_HEADER: &str = "credshim-client";
 
 pub(crate) fn is_switch_path(path: &str) -> bool {
     path == SWITCHES_PATH || path == LOWER_PATH
@@ -28,6 +29,14 @@ pub(crate) fn respond(req: &Request<Incoming>, live: &Live) -> Response<ProxyBod
             StatusCode::OK,
             ControlAnswer::Switches {
                 switches: board.list(),
+            },
+        ),
+        (&Method::POST, LOWER_PATH) if from_a_page(req) => (
+            StatusCode::FORBIDDEN,
+            ControlAnswer::Error {
+                error: format!(
+                    "switches are turned off with `credshim disable`, which sends {CLIENT_HEADER}; requests from web pages are refused"
+                ),
             },
         ),
         (&Method::POST, LOWER_PATH) => {
@@ -65,6 +74,13 @@ pub(crate) fn respond(req: &Request<Incoming>, live: &Live) -> Response<ProxyBod
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+fn from_a_page<B>(req: &Request<B>) -> bool {
+    let headers = req.headers();
+    !headers.contains_key(CLIENT_HEADER)
+        || headers.contains_key(header::ORIGIN)
+        || headers.contains_key("sec-fetch-site")
 }
 
 fn status_of(err: &SwitchError) -> StatusCode {
@@ -144,7 +160,15 @@ pub async fn lower_switch(
         "{LOWER_PATH}?{}",
         LowerRequest::query(name, for_secs, reason)
     );
-    let answer =
-        doctor::send_with(Method::POST, proxy, ca_pem, ca_label, &path, &[], timeout).await?;
+    let answer = doctor::send_with(
+        Method::POST,
+        proxy,
+        ca_pem,
+        ca_label,
+        &path,
+        &[(CLIENT_HEADER, "1")],
+        timeout,
+    )
+    .await?;
     Ok(serde_json::from_slice(&answer.body).ok())
 }

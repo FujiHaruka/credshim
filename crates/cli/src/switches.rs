@@ -76,17 +76,26 @@ pub struct Change<'a> {
 }
 
 pub async fn enable(config_path: Option<&Path>, change: &Change<'_>) -> anyhow::Result<()> {
-    let socket = admin_socket(config_path)?;
+    let socket = match admin_socket(config_path) {
+        Ok(Some(socket)) => socket,
+        Ok(None) => return Err(only_admin(config_path, change)),
+        Err(err) if is_permission_denied(&err) => return Err(only_admin(config_path, change)),
+        Err(err) => return Err(err),
+    };
     let request = set_request(change, State::On);
     let answer = match ask_socket(&socket, &request).await {
         Ok(answer) => answer,
-        Err(err) if is_permission_denied(&err) => bail!(
-            "only the admin can turn a switch on; ask the person to run: {}",
-            Handoff::current().as_service(&enable_args(change), config_path)
-        ),
+        Err(err) if is_permission_denied(&err) => return Err(only_admin(config_path, change)),
         Err(err) => return Err(err),
     };
     print_answer(answer)
+}
+
+fn only_admin(config_path: Option<&Path>, change: &Change<'_>) -> anyhow::Error {
+    anyhow::anyhow!(
+        "only the admin can turn a switch on; ask the person to run: {}",
+        Handoff::current().as_service(&enable_args(change), config_path)
+    )
 }
 
 pub async fn disable(config_path: Option<&Path>, change: &Change<'_>) -> anyhow::Result<()> {
@@ -141,9 +150,12 @@ fn set_request(change: &Change<'_>, state: State) -> ControlRequest {
     }
 }
 
-fn admin_socket(config_path: Option<&Path>) -> anyhow::Result<PathBuf> {
-    let config = crate::load_config(config_path)?.config;
-    config.status.socket.context(
+fn admin_socket(config_path: Option<&Path>) -> anyhow::Result<Option<PathBuf>> {
+    let loaded = crate::load_config(config_path)?;
+    if loaded.source.is_none() {
+        return Ok(None);
+    }
+    loaded.config.status.socket.map(Some).context(
         "no [status] socket is configured, so the proxy takes no switch commands from the admin",
     )
 }

@@ -259,6 +259,34 @@ async fn anyone_can_turn_a_rule_off_but_not_shorten_or_end_that() {
 }
 
 #[tokio::test]
+async fn a_web_page_cannot_turn_a_rule_off() {
+    let fixture = Fixture::new().await;
+    let client = fixture.client();
+    let url = "https://credshim.test/switches/off?name=openai&for=3600";
+
+    let plain = client.post(url).send().await.unwrap();
+    let cross_site = client
+        .post(url)
+        .header("credshim-client", "1")
+        .header("origin", "https://attacker.example")
+        .send()
+        .await
+        .unwrap();
+    let fetched = client
+        .post(url)
+        .header("credshim-client", "1")
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(plain.status(), 403);
+    assert_eq!(cross_site.status(), 403);
+    assert_eq!(fetched.status(), 403);
+    assert!(fixture.call(OPENAI, OPENAI_DUMMY).await.status().is_success());
+}
+
+#[tokio::test]
 async fn the_status_socket_takes_switch_commands_and_still_shows_the_counters() {
     let fixture = Fixture::new().await;
     let socket = fixture.dir.path().join("status.sock");
