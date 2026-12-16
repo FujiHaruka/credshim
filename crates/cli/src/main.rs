@@ -1017,7 +1017,11 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
         .socket
         .as_deref()
         .map(|path| {
-            harden::check_private(path, "view socket")?;
+            // The socket itself is recreated with its own mode (0666 when other users may
+            // connect), so only the directory that holds it must be private.
+            if let Some(dir) = path.parent() {
+                harden::check_private_dir(dir, "directory holding the view socket")?;
+            }
             let view = Arc::new(
                 credshim_mitm::View::new(
                     proxy_config.stats.clone(),

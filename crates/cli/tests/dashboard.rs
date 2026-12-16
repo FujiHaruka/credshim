@@ -354,3 +354,36 @@ async fn a_reload_shows_the_new_rules() {
         "the dummy stays out"
     );
 }
+
+#[tokio::test]
+async fn the_proxy_restarts_with_a_view_socket_other_users_may_open() {
+    let home = tempfile::tempdir().unwrap();
+    let ca = home.path().join("ca").display().to_string();
+    assert!(
+        output(home.path(), &["ca", "init", "--dir", &ca])
+            .await
+            .status
+            .success()
+    );
+    let other = rustix::process::geteuid().as_raw() + 1;
+    let socket = home.path().join("view.sock");
+    let config = write_config(
+        home.path(),
+        &format!(
+            "[view]\nsocket = \"{}\"\nclient_uids = [{other}]\n",
+            socket.display()
+        ),
+    );
+    for _ in 0..2 {
+        let mut proxy = spawn_run(
+            home.path(),
+            &["--listen", "127.0.0.1:0", "--config", &config],
+        )
+        .await;
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &std::fs::metadata(&socket).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o666);
+        proxy.child.kill().await.unwrap();
+    }
+}
