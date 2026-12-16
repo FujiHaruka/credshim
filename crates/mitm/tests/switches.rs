@@ -283,7 +283,13 @@ async fn a_web_page_cannot_turn_a_rule_off() {
     assert_eq!(plain.status(), 403);
     assert_eq!(cross_site.status(), 403);
     assert_eq!(fetched.status(), 403);
-    assert!(fixture.call(OPENAI, OPENAI_DUMMY).await.status().is_success());
+    assert!(
+        fixture
+            .call(OPENAI, OPENAI_DUMMY)
+            .await
+            .status()
+            .is_success()
+    );
 }
 
 #[tokio::test]
