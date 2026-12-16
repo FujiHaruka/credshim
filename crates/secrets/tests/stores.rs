@@ -296,8 +296,15 @@ fn script(dir: &Path, body: &str) -> String {
 }
 
 fn command_store(dir: &Path, body: &str, timeout: Duration) -> CommandStore {
+    // Run the script through /bin/sh rather than executing it: another test thread that forks
+    // while the script is being written holds it open for writing, and executing a file open for
+    // writing fails with ETXTBSY.
     CommandStore::new(
-        vec![script(dir, body), "op://dev/{name}/credential".into()],
+        vec![
+            "/bin/sh".into(),
+            script(dir, body),
+            "op://dev/{name}/credential".into(),
+        ],
         timeout,
     )
     .unwrap()

@@ -22,7 +22,7 @@ Processes of the developer user can read what is typed into that terminal (they 
 
 | Admin session | Developer session |
 | --- | --- |
-| Installing and updating, adding rules, registering real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login, checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), `credshim doctor`, apps and agents |
+| Installing and updating, adding rules, registering real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login, checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), `credshim doctor`, `credshim dashboard` (refusals, the audit log, and the rules in a browser), apps and agents |
 
 ## 1. Make the developer user a non-admin
 
@@ -107,6 +107,8 @@ curl -N https://api.openai.com/v1/chat/completions \
 
 SDKs work as is.
 
+`credshim dashboard` opens a page that shows what CredShim refused and why, the audit log, and the rules ([Dashboard](dashboard.md)).
+
 You can put `. /etc/credshim/env` in your shell config (`~/.zshrc` or similar). Traffic that carries no dummy passes through the proxy unchanged, so loading it in any shell does no harm.
 
 `/etc/credshim/env` (the same as the output of `credshim env`) sets these environment variables.
@@ -121,6 +123,7 @@ You can put `. /etc/credshim/env` in your shell config (`~/.zshrc` or similar). 
 | `NIX_SSL_CERT_FILE` | The combined bundle, for Nix and the tools Nixpkgs builds (they read it before `SSL_CERT_FILE`, and Nix's shell setup sets it to the system roots) |
 | `NIX_CONFIG` | Adds `ssl-cert-file = ` the combined bundle as its first line and keeps what was already in it, so Nix uses the bundle even when `nix.conf` sets `ssl-cert-file` (as Determinate Nix does). An `ssl-cert-file` you set in `NIX_CONFIG` yourself still wins, and loading the file again does not add the line twice |
 | `SSH_AUTH_SOCK` | CredShim's SSH agent (only when an SSH key is registered) |
+| `CREDSHIM_VIEW_SOCKET` | The view socket that `credshim dashboard` reads ([Dashboard](dashboard.md)) |
 
 ### Giving the dummy keys to a project
 

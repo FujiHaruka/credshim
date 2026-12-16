@@ -71,8 +71,87 @@ fn load(path: &Path) -> anyhow::Result<(Config, toml::Table)> {
     Ok((config, table))
 }
 
+/// One rule as `config check` and `config policy` list it, and as the dashboard shows it.
+#[derive(Debug, serde::Serialize)]
+pub struct PolicyEntry {
+    pub kind: &'static str,
+    pub name: String,
+    pub summary: String,
+    pub details: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aws: Option<AwsScope>,
+}
+
+/// What an AWS rule allows, as the config lists it (`None` is all).
+#[derive(Debug, serde::Serialize)]
+pub struct AwsScope {
+    pub services: Option<Vec<String>>,
+    pub regions: Option<Vec<String>>,
+    pub operations: Option<Vec<String>>,
+}
+
+impl AwsScope {
+    fn of(
+        services: Option<&[String]>,
+        regions: Option<&[String]>,
+        operations: Option<&[String]>,
+    ) -> Self {
+        Self {
+            services: services.map(<[String]>::to_vec),
+            regions: regions.map(<[String]>::to_vec),
+            operations: operations.map(<[String]>::to_vec),
+        }
+    }
+}
+
+struct Entries(Vec<PolicyEntry>);
+
+impl Entries {
+    /// Adds an entry; `details` holds lines written by the helpers below, each indented by six
+    /// spaces.
+    fn push(
+        &mut self,
+        kind: &'static str,
+        name: &str,
+        summary: String,
+        details: &str,
+        aws: Option<AwsScope>,
+    ) {
+        self.0.push(PolicyEntry {
+            kind,
+            name: name.to_string(),
+            summary,
+            details: details
+                .lines()
+                .map(|line| line.trim_start().to_string())
+                .collect(),
+            aws,
+        });
+    }
+}
+
 pub fn destinations(config: &Config) -> String {
     let mut out = String::from("Where it lets each real key go:\n");
+    let entries = policy_entries(config);
+    for entry in &entries {
+        let _ = writeln!(out, "  {} {:?}: {}", entry.kind, entry.name, entry.summary);
+        for detail in &entry.details {
+            let _ = writeln!(out, "      {detail}");
+        }
+    }
+    if entries.is_empty() {
+        out.push_str("  nowhere: it names no rules\n");
+    }
+    out
+}
+
+/// The rules of a config as JSON, for the dashboard: no secret or dummy value.
+pub fn policy_json(config: &Config) -> serde_json::Value {
+    serde_json::to_value(policy_entries(config)).unwrap_or_default()
+}
+
+pub fn policy_entries(config: &Config) -> Vec<PolicyEntry> {
+    let mut entries = Entries(Vec::new());
     for rule in &config.rules {
         let target = format!(
             "{}:{}{}",
@@ -80,13 +159,12 @@ pub fn destinations(config: &Config) -> String {
             rule.port.unwrap_or(DEFAULT_PORT),
             rule.path_prefix.as_deref().unwrap_or_default()
         );
-        let _ = writeln!(
-            out,
-            "  rule {:?}: secret {} -> https://{target}{}",
-            rule.name,
+        let summary = format!(
+            "secret {} -> https://{target}{}",
             rule.secret,
             origin(preset::preset_for_host(&rule.host), "host")
         );
+        let mut out = String::new();
         for host in &rule.extra_hosts {
             let _ = writeln!(
                 out,
@@ -104,16 +182,16 @@ pub fn destinations(config: &Config) -> String {
             limits(&rule.limits)
         );
         switch(&mut out, rule.off_by_default, None);
+        entries.push("rule", &rule.name, summary, &out, None);
     }
     for key in &config.aws_keys {
-        let _ = writeln!(
-            out,
-            "  aws_key {:?}: secrets {} and {} -> {}",
-            key.name,
+        let summary = format!(
+            "secrets {} and {} -> {}",
             key.access_key_id,
             key.secret_access_key,
             aws_reach(key.services.as_deref())
         );
+        let mut out = String::new();
         aws_scope(
             &mut out,
             key.services.as_deref(),
@@ -123,24 +201,29 @@ pub fn destinations(config: &Config) -> String {
         );
         eks_tokens(&mut out, key.eks_clusters.as_deref());
         switch(&mut out, key.off_by_default, key.takes_over.as_deref());
+        let scope = AwsScope::of(
+            key.services.as_deref(),
+            key.regions.as_deref(),
+            key.operations.as_deref(),
+        );
+        entries.push("aws_key", &key.name, summary, &out, Some(scope));
     }
     for session in &config.aws_sso_sessions {
-        let _ = writeln!(
-            out,
-            "  aws_sso_session {:?}: a person logs in at {} ({})",
-            session.name, session.start_url, session.region
+        let summary = format!(
+            "a person logs in at {} ({})",
+            session.start_url, session.region
         );
+        entries.push("aws_sso_session", &session.name, summary, "", None);
     }
     for role in &config.aws_sso_roles {
-        let _ = writeln!(
-            out,
-            "  aws_sso_role {:?}: role {} in account {} through session {:?} -> {}",
-            role.name,
+        let summary = format!(
+            "role {} in account {} through session {:?} -> {}",
             role.role_name,
             role.account_id,
             role.session,
             aws_reach(role.services.as_deref())
         );
+        let mut out = String::new();
         aws_scope(
             &mut out,
             role.services.as_deref(),
@@ -150,16 +233,21 @@ pub fn destinations(config: &Config) -> String {
         );
         eks_tokens(&mut out, role.eks_clusters.as_deref());
         switch(&mut out, role.off_by_default, role.takes_over.as_deref());
+        let scope = AwsScope::of(
+            role.services.as_deref(),
+            role.regions.as_deref(),
+            role.operations.as_deref(),
+        );
+        entries.push("aws_sso_role", &role.name, summary, &out, Some(scope));
     }
     for role in &config.aws_assume_roles {
-        let _ = writeln!(
-            out,
-            "  aws_assume_role {:?}: role {} assumed with the credentials of {:?} -> {}",
-            role.name,
+        let summary = format!(
+            "role {} assumed with the credentials of {:?} -> {}",
             role.role_arn,
             role.source,
             aws_reach(role.services.as_deref())
         );
+        let mut out = String::new();
         aws_scope(
             &mut out,
             role.services.as_deref(),
@@ -168,18 +256,24 @@ pub fn destinations(config: &Config) -> String {
             &role.limits,
         );
         eks_tokens(&mut out, role.eks_clusters.as_deref());
+        let scope = AwsScope::of(
+            role.services.as_deref(),
+            role.regions.as_deref(),
+            role.operations.as_deref(),
+        );
+        entries.push("aws_assume_role", &role.name, summary, &out, Some(scope));
     }
     for key in &config.ssh_keys {
-        let _ = writeln!(
-            out,
-            "  ssh_key {:?}: secret {} -> SSH as {} to servers with host key {}{}",
-            key.name,
+        let summary = format!(
+            "secret {} -> SSH as {} to servers with host key {}{}",
             key.secret,
             key.users.join(", "),
             key.host_keys.join(", "),
             origin(preset::preset_for_host_keys(&key.host_keys), "host keys")
         );
+        let mut out = String::new();
         switch(&mut out, key.off_by_default, None);
+        entries.push("ssh_key", &key.name, summary, &out, None);
     }
     for provider in &config.oauth {
         let (refresh, revoke_receives) = if provider.client_secret.is_some() {
@@ -190,13 +284,12 @@ pub fn destinations(config: &Config) -> String {
         } else {
             ("refresh tokens", "access and refresh tokens")
         };
-        let _ = writeln!(
-            out,
-            "  oauth {:?}: {refresh} -> {}{}",
-            provider.name,
+        let summary = format!(
+            "{refresh} -> {}{}",
             provider.token_endpoint,
             origin(endpoint_preset(&provider.token_endpoint), "host")
         );
+        let mut out = String::new();
         if let Some(revoke) = &provider.revoke_endpoint {
             let _ = writeln!(
                 out,
@@ -215,11 +308,9 @@ pub fn destinations(config: &Config) -> String {
             );
         }
         switch(&mut out, provider.off_by_default, None);
+        entries.push("oauth", &provider.name, summary, &out, None);
     }
-    if out.lines().count() == 1 {
-        out.push_str("  nowhere: it names no rules\n");
-    }
-    out
+    entries.0
 }
 
 fn origin(preset: Option<&str>, what: &str) -> String {

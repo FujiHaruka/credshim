@@ -81,6 +81,7 @@ pub const PAGES: &[Page] = &[
     page!("ssh", "docs/ssh.md", "docs/ja/ssh.md"),
     page!("github", "docs/github.md", "docs/ja/github.md"),
     page!("container", "docs/container.md", "docs/ja/container.md"),
+    page!("dashboard", "docs/dashboard.md", "docs/ja/dashboard.md"),
     page!(
         "troubleshooting",
         "docs/troubleshooting.md",

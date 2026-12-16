@@ -1,5 +1,6 @@
 mod browser;
 mod config;
+mod dashboard;
 mod docs;
 mod doctor;
 mod draft;
@@ -204,6 +205,27 @@ enum Command {
         toc: bool,
         #[arg(long, value_enum, help = "Language (default: from LANG)")]
         lang: Option<docs::Lang>,
+    },
+    #[command(
+        about = "Open a page on 127.0.0.1 that shows refusals, the audit log, the rules and the switches (developer user)"
+    )]
+    Dashboard {
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "View socket of the proxy, instead of $CREDSHIM_VIEW_SOCKET or [view] socket"
+        )]
+        socket: Option<PathBuf>,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+        #[arg(
+            long,
+            default_value_t = 0,
+            help = "Port on 127.0.0.1 to listen on (default: any free port)"
+        )]
+        port: u16,
+        #[arg(long, help = "Print the link instead of opening a browser")]
+        no_open: bool,
     },
     #[command(about = "Show the audit log, or the entry of one request")]
     Tail {
@@ -447,6 +469,7 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("doctor", "troubleshooting#credshim-doctor"),
     ("docs", ""),
     ("tail", credshim_mitm::guide::AUDIT_LOG_TOPIC),
+    ("dashboard", dashboard::TOPIC),
     ("verify", "install#5-verify-the-isolation-developer-session"),
     ("service", "install"),
     ("service reload", "configuration#applying-changes"),
@@ -662,6 +685,20 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                 docs::render(topic.as_deref(), toc, lang)?
             )?;
             Ok(())
+        }
+        Command::Dashboard {
+            socket,
+            config,
+            port,
+            no_open,
+        } => {
+            dashboard::run(dashboard::Options {
+                socket,
+                config,
+                port,
+                open: !no_open,
+            })
+            .await
         }
         Command::Tail {
             config,
@@ -975,6 +1012,30 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                 .with_context(|| format!("could not open status socket {}", path.display()))
         })
         .transpose()?;
+    let view = config
+        .view
+        .socket
+        .as_deref()
+        .map(|path| {
+            // The socket itself is recreated with its own mode (0666 when other users may
+            // connect), so only the directory that holds it must be private.
+            if let Some(dir) = path.parent() {
+                harden::check_private_dir(dir, "directory holding the view socket")?;
+            }
+            let view = Arc::new(
+                credshim_mitm::View::new(
+                    proxy_config.stats.clone(),
+                    switchboard.clone(),
+                    config.audit.path.clone(),
+                )
+                .with_clients(config.view.client_uids.clone().unwrap_or_default()),
+            );
+            view.set_policy(draft::policy_json(&config));
+            let server = credshim_mitm::serve_view(path, view.clone())
+                .with_context(|| format!("could not open view socket {}", path.display()))?;
+            anyhow::Ok((view, server))
+        })
+        .transpose()?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
         .context("could not listen for SIGHUP")?;
     let proxy = Proxy::bind(proxy_config, upstream).await?;
@@ -990,7 +1051,14 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             }
             _ = hangup.recv() => {
                 let reloaded = tokio::task::block_in_place(|| {
-                    reload(config_path, &mut sources, &reloader, &loaded.table, &switchboard)
+                    reload(
+                        config_path,
+                        &mut sources,
+                        &reloader,
+                        &loaded.table,
+                        &switchboard,
+                        view.as_ref().map(|(view, _)| view.as_ref()),
+                    )
                 });
                 if let Err(err) = reloaded {
                     tracing::error!(error = format!("{err:#}"), "reload failed; keeping the running config");
@@ -1007,6 +1075,7 @@ fn reload(
     reloader: &Reloader,
     running: &toml::Table,
     switchboard: &Switchboard,
+    view: Option<&credshim_mitm::View>,
 ) -> anyhow::Result<()> {
     let loaded = load_config(config_path)?;
     let defaults = switches::defaults(&loaded.config)?;
@@ -1014,6 +1083,9 @@ fn reload(
     let aws_rules = routing.aws.as_ref().map_or(0, |aws| aws.rules().len());
     reloader.reload(routing)?;
     switchboard.declare(defaults);
+    if let Some(view) = view {
+        view.set_policy(draft::policy_json(&loaded.config));
+    }
     for section in routing::restart_only_changes(running, &loaded.table) {
         tracing::warn!(
             section,

@@ -9,6 +9,7 @@
 - [SSH エージェント](ssh.md)
 - [GitHub CLI（gh）](github.md)
 - [コンテナ分離](container.md)
+- [ダッシュボード](dashboard.md)
 - [うまく動かないとき](troubleshooting.md)
 - [コーディングエージェント](agents.md)
 - [脅威モデルと設計原則](threat-model.md)

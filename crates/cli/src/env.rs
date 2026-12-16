@@ -30,6 +30,7 @@ pub fn render(config: &Config, ca: &CaFiles<'_>) -> anyhow::Result<String> {
         Some(config.ssh_socket()?)
     };
     let ssh_socket = ssh_socket.as_deref().map(utf8).transpose()?;
+    let view_socket = config.view.socket.as_deref().map(utf8).transpose()?;
     let mut vars: Vec<(&str, &str)> = vec![
         ("HTTPS_PROXY", &proxy),
         ("https_proxy", &proxy),
@@ -47,6 +48,9 @@ pub fn render(config: &Config, ca: &CaFiles<'_>) -> anyhow::Result<String> {
     ];
     if let Some(socket) = ssh_socket {
         vars.push(("SSH_AUTH_SOCK", socket));
+    }
+    if let Some(socket) = view_socket {
+        vars.push((crate::dashboard::SOCKET_VARIABLE, socket));
     }
     let mut out = String::new();
     for (name, value) in vars {

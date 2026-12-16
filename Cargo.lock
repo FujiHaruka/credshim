@@ -710,9 +710,10 @@ dependencies = [
 
 [[package]]
 name = "credshim"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "clap",
  "credshim-aws",
  "credshim-core",
@@ -721,6 +722,11 @@ dependencies = [
  "credshim-secrets",
  "credshim-ssh",
  "credshim-testkit",
+ "getrandom 0.3.4",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rpassword",
  "rustix",
  "rustls",
@@ -737,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-aws"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -765,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-core"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
@@ -783,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-e2e"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "credshim-aws",
  "credshim-core",
@@ -797,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-mitm"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -843,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-oauth"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -867,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-secrets"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "age",
  "credshim-testkit",
@@ -883,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-ssh"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "credshim-core",
  "credshim-testkit",
@@ -905,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "credshim-testkit"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "async-stream",

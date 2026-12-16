@@ -37,6 +37,7 @@ if [[ -n $dev ]]; then
 fi
 state=/var/lib/credshim
 agent=/var/lib/credshim-ssh
+view=/var/lib/credshim-view
 public=/etc/credshim
 bin=/usr/local/libexec/credshim/credshim
 
@@ -46,6 +47,7 @@ fi
 
 install -d -m 0700 -o "$user" -g "$user" "$state"
 install -d -m 0755 -o "$user" -g "$user" "$agent"
+install -d -m 0755 -o "$user" -g "$user" "$view"
 install -d -m 0755 -o root -g root "$public"
 install -d -m 0755 -o root -g root /usr/local/libexec /usr/local/libexec/credshim
 refuse_writable_ancestors /usr/local/libexec/credshim
@@ -73,6 +75,10 @@ path = "$state/audit.jsonl"
 [status]
 socket = "$state/status.sock"
 
+[view]
+socket = "$view/view.sock"
+${dev_uid:+client_uids = [$dev_uid]}
+
 [ssh]
 socket = "$agent/agent.sock"
 ${dev_uid:+client_uids = [$dev_uid]}
@@ -91,6 +97,9 @@ TOML
   install -m 0600 -o "$user" -g "$user" "$tmp/config.toml" "$state/config.toml"
 fi
 
+if ! grep -Eq '^\[view\]' "$state/config.toml"; then
+  echo "note: add a [view] section to $state/config.toml (socket = \"$view/view.sock\"${dev_uid:+, client_uids = [$dev_uid]}) so ${dev:-the development user} can use credshim dashboard" >&2
+fi
 if [[ -n $dev_uid ]] && ! grep -Eq "^client_uids *=.*[^0-9]$dev_uid([^0-9]|$)" "$state/config.toml"; then
   echo "note: add 'client_uids = [$dev_uid]' under [ssh] in $state/config.toml (socket = \"$agent/agent.sock\") so $dev can use the ssh agent" >&2
 fi
@@ -138,7 +147,7 @@ LimitCORE=0
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=$state $agent
+ReadWritePaths=$state $agent $view
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

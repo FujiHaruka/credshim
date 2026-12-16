@@ -66,7 +66,7 @@ The table shows which settings apply on reload and which need a restart. If you 
 
 | Applies immediately | Needs a restart (`sudo $bin service install`; connections in progress are closed) |
 | --- | --- |
-| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
+| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, `[view]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
 ## Switches
 
@@ -192,7 +192,7 @@ socket = "/var/lib/credshim/status.sock"
 - `credshim-svc tail --id <id>` prints the whole entry of one request. A response that CredShim refused gives its id and this command (see [Refused requests](troubleshooting.md#refused-requests)).
 - `credshim-svc status` shows the counters for each rule.
 
-Neither shows secret or dummy values. Both are in a location that only the service user can read, so the developer user cannot see them.
+Neither shows secret or dummy values. The files stay where only the service user can read them. The developer user and its agents may see the audit log, the counters, and the rules too, through the view socket: `credshim dashboard` shows them in a browser ([Dashboard](dashboard.md)).
 
 ```text
 2026-09-30T03:31:37.5Z inject      200 POST https://api.openai.com:443/v1/chat/completions [openai] via connect id=8d41c07a2b9e

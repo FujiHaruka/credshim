@@ -22,7 +22,7 @@
 
 | 管理者のセッション | 開発ユーザーのセッション |
 | --- | --- |
-| インストールと更新、ルールの追加、本物のキーの登録（`credshim-svc secret set`）、SSH の鍵の生成、AWS SSO のログイン、監査ログ（`credshim-svc tail`）と状態（`credshim-svc status`）の確認、設定の反映（`sudo $bin service reload`） | 環境変数の読み込み（`. /etc/credshim/env`）、`credshim doctor`、アプリとエージェント |
+| インストールと更新、ルールの追加、本物のキーの登録（`credshim-svc secret set`）、SSH の鍵の生成、AWS SSO のログイン、監査ログ（`credshim-svc tail`）と状態（`credshim-svc status`）の確認、設定の反映（`sudo $bin service reload`） | 環境変数の読み込み（`. /etc/credshim/env`）、`credshim doctor`、`credshim dashboard`（拒否・監査ログ・ルールをブラウザで見る）、アプリとエージェント |
 
 ## 1. 開発ユーザーを管理者でなくする
 
@@ -107,6 +107,8 @@ curl -N https://api.openai.com/v1/chat/completions \
 
 SDK もそのまま動く。
 
+`credshim dashboard` を実行すると、CredShim が何をなぜ拒否したか、監査ログ、ルールをブラウザで見られる（[ダッシュボード](dashboard.md)）。
+
 `. /etc/credshim/env` はシェルの設定（`~/.zshrc` など）に書いてよい。ダミーを含まない通信はプロキシをそのまま通るので、どのシェルで読み込んでも困らない。
 
 `/etc/credshim/env`（`credshim env` の出力と同じ）が設定する環境変数は次のとおり。
@@ -121,6 +123,7 @@ SDK もそのまま動く。
 | `NIX_SSL_CERT_FILE` | 結合バンドル。Nix と Nixpkgs でビルドしたツール向け（これらは `SSL_CERT_FILE` より先にこれを読み、Nix のシェル設定はこれをシステムのルート証明書に設定する） |
 | `NIX_CONFIG` | 先頭の行に結合バンドルを指す `ssl-cert-file = ` を足し、もとの中身は残す。`nix.conf` が `ssl-cert-file` を設定していても（Determinate Nix はそうする）Nix はバンドルを使う。自分で `NIX_CONFIG` に書いた `ssl-cert-file` はそのまま優先され、ファイルを読み直しても行は増えない |
 | `SSH_AUTH_SOCK` | CredShim の SSH エージェント（SSH の鍵を登録したときだけ） |
+| `CREDSHIM_VIEW_SOCKET` | `credshim dashboard` が読む閲覧用ソケット（[ダッシュボード](dashboard.md)） |
 
 ### ダミーのキーをプロジェクトに渡す
 

@@ -39,6 +39,8 @@ pub struct Config {
     #[serde(default)]
     pub status: StatusConfig,
     #[serde(default)]
+    pub view: ViewConfig,
+    #[serde(default)]
     pub ssh: SshConfig,
     #[serde(default, rename = "ssh_key")]
     pub ssh_keys: Vec<SshKeySpec>,
@@ -71,6 +73,13 @@ pub struct SshConfig {
 #[serde(deny_unknown_fields)]
 pub struct StatusConfig {
     pub socket: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViewConfig {
+    pub socket: Option<PathBuf>,
+    pub client_uids: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -178,6 +187,7 @@ fn section_at(text: &str, span: Option<std::ops::Range<usize>>) -> &str {
 }
 
 pub const CONFIG_TOPIC: &str = "configuration";
+pub const DASHBOARD_TOPIC: &str = "dashboard";
 const RULES_TOPIC: &str = "configuration#writing-rules";
 const BASE_URL_TOPIC: &str = "configuration#base-url-mode";
 const OAUTH_TOPIC: &str = "configuration#oauth";
@@ -194,6 +204,7 @@ pub const SECTION_TOPICS: &[(&str, &str)] = &[
     ("secrets", "configuration#secret-stores"),
     ("audit", "configuration#audit-log-and-status"),
     ("status", "configuration#audit-log-and-status"),
+    ("view", DASHBOARD_TOPIC),
     ("oauth", OAUTH_TOPIC),
     ("vault", OAUTH_TOPIC),
     ("limits", OAUTH_TOPIC),
@@ -307,6 +318,22 @@ impl Config {
             {
                 Err(anyhow::anyhow!(
                     "[ssh] client_uids must list at least one uid"
+                ))
+            } else {
+                Ok(())
+            },
+        );
+        note(
+            &mut problems,
+            DASHBOARD_TOPIC,
+            if self
+                .view
+                .client_uids
+                .as_ref()
+                .is_some_and(|uids| uids.is_empty())
+            {
+                Err(anyhow::anyhow!(
+                    "[view] client_uids must list at least one uid"
                 ))
             } else {
                 Ok(())
