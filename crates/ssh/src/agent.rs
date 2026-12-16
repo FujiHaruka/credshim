@@ -172,10 +172,10 @@ impl Agent {
 
     fn sign(&self, connection: &Connection, request: &SignRequest) -> Response {
         let mut decision = connection.decide(&self.keys, request);
-        if let Some(index) = decision.approved() {
-            if !self.switches.allows(&self.keys[index].rule.switch()) {
-                decision.refusal = Some(Refusal::Off);
-            }
+        if let Some(index) = decision.approved()
+            && !self.switches.allows(&self.keys[index].rule.switch())
+        {
+            decision.refusal = Some(Refusal::Off);
         }
         if let Some(index) = decision.approved() {
             let rule = &self.keys[index].rule;
