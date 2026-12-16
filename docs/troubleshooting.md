@@ -89,11 +89,11 @@ If the host has a rule but the app gets a TLS certificate error and no `credshim
 
 ### `deny`
 
-403 (400 or 413 for some AWS refusals). A dummy was sent to a host that is not that rule's destination, a dummy was sent over plain HTTP, or the target is a link-local or cloud metadata address or an AWS sign-in or SSO endpoint. An EKS token asked for with an access key ID that is no rule's dummy is refused here too. If the destination is correct, fix the rule's `host`, `port`, `path_prefix`. For AWS, the message gives the reason (for example, an operation that issues credentials).
+403 (400 or 413 for some AWS refusals). A dummy was sent to a host that is not that rule's destination, a dummy was sent over plain HTTP, or the target is a link-local or cloud metadata address or an AWS sign-in or SSO endpoint. An EKS token asked for with an access key ID that is no rule's dummy is refused here too. If the destination is correct, fix the rule's `host`, `port`, `path_prefix`. For AWS, the message gives the reason (for example, an operation that issues credentials, or a service or region outside the rule's `services` or `regions`) and the service, region, and operation of the request. To see what the rule allows, read the rules ([Reading the rules](configuration.md#reading-the-rules)).
 
 ### `not_allowed`
 
-403. The destination is right, but the request is outside `allow_methods`, `allow_paths` (`operations` for AWS, and `eks_clusters` for an EKS token from `credshim aws eks get-token`). If it should be allowed, add it to the rule's allowlist.
+403. The destination is right, but the request is outside `allow_methods`, `allow_paths` (`operations` for AWS, and `eks_clusters` for an EKS token from `credshim aws eks get-token`). For AWS, the message names the operation as an `operations` entry (`<service>:<operation>`). Compare the request with the rule in `/etc/credshim/policy.txt` (in the trial setup, `credshim config policy <config>`; see [Reading the rules](configuration.md#reading-the-rules)). If it should be allowed, ask the person who runs CredShim to add it to the rule's allowlist.
 
 ### `limited`
 

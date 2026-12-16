@@ -89,11 +89,11 @@ docs: credshim docs troubleshooting#not_allowed
 
 ### `deny`
 
-403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由が出る（認証情報を発行する操作など）。
+403（AWS の一部は 400 か 413）。ダミーが、そのルールの宛先ではないホストへ送られた。平文の HTTP でダミーを送った場合や、リンクローカル・クラウドのメタデータのアドレス、AWS のサインインや SSO のエンドポイントへの接続もこれ。どのルールのダミーでもないアクセスキー ID で EKS のトークンを求めた場合もこれ。宛先が正しいならルールの `host`・`port`・`path_prefix` を直す。AWS はメッセージに理由（認証情報を発行する操作、ルールの `services`・`regions` の外のサービスやリージョンなど）と、リクエストのサービス・リージョン・操作が出る。ルールが何を許可しているかは、ルールを読んで確かめる（[ルールを読む](configuration.md#ルールを読む)）。
 
 ### `not_allowed`
 
-403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。許可するべきものなら、ルールの許可リストに足す。
+403。宛先は合っているが、`allow_methods`・`allow_paths`（AWS は `operations`、`credshim aws eks get-token` の EKS のトークンは `eks_clusters`）の外。AWS はメッセージに、操作を `operations` の書き方（`<サービス>:<操作>`）で出す。リクエストを `/etc/credshim/policy.txt` のルールと見比べる（お試し構成では `credshim config policy <設定ファイル>`。[ルールを読む](configuration.md#ルールを読む)）。許可するべきものなら、CredShim を管理する人に、ルールの許可リストへ足すよう頼む。
 
 ### `limited`
 

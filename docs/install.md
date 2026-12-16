@@ -138,6 +138,8 @@ Putting the dummy keys in every shell is not recommended. python-dotenv, Node's 
 
 An install or upgrade without `--user` keeps the file's current owner. If no developer user was ever given, only root can read it, and `service reload` says how to give it to the developer user.
 
+The rules are in `/etc/credshim/policy.txt`, with the same owner and permissions as `keys.env`: where each real key may go and what each rule allows, without any secret or dummy value. `service install` and `service reload` rewrite it. Read it to tell whether a refusal comes from CredShim or from the service ([Reading the rules](configuration.md#reading-the-rules)).
+
 ## 5. Verify the isolation (developer session)
 
 Run `credshim verify` as the developer user (`credshim verify --print` shows the script it runs). It checks that:
@@ -147,7 +149,7 @@ Run `credshim verify` as the developer user (`credshim verify --print` shows the
 - It cannot modify the service definition or the proxy binary
 - It cannot write to the SSH agent's directory, and can list keys from the agent
 - `AWS_CA_BUNDLE` and `SSH_AUTH_SOCK` in `/etc/credshim/env` point to public locations, and the file contains no dummy keys
-- `/etc/credshim/keys.env` belongs to the developer user and other users cannot read it
+- `/etc/credshim/keys.env` and `/etc/credshim/policy.txt` belong to the developer user and other users cannot read them, and `policy.txt` contains none of the dummy keys
 - The proxy runs as the service user, the developer user cannot signal it or read its memory, and it refuses a tunnel to the cloud metadata address and to the AWS SSO portal (nothing leaves the machine for these two)
 
 Each `FAIL` line names what the developer user could reach. A failure about sudo or admin groups goes back to step 1; the others usually mean the installation was changed afterwards, and `sudo $bin service install` restores it.

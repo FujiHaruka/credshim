@@ -365,6 +365,54 @@ fn reaches_service(listed: Option<bool>, service: &str) -> bool {
     listed.unwrap_or_else(|| !CUSTOMER_HOSTED_SERVICES.contains(&service))
 }
 
+/// Operations whose responses carry a secret value other than AWS credentials (those are
+/// refused outright). A rule may need them, but a person should confirm it does.
+pub const SECRET_VALUE_OPERATIONS: [(&str, &str); 15] = [
+    ("secretsmanager", "GetSecretValue"),
+    ("secretsmanager", "BatchGetSecretValue"),
+    ("ssm", "GetParameter"),
+    ("ssm", "GetParameters"),
+    ("ssm", "GetParametersByPath"),
+    ("ssm", "GetParameterHistory"),
+    ("kms", "Decrypt"),
+    ("kms", "GenerateDataKey"),
+    ("kms", "GenerateDataKeyPair"),
+    ("ecr", "GetAuthorizationToken"),
+    ("ecr-public", "GetAuthorizationToken"),
+    ("codeartifact", "GetAuthorizationToken"),
+    ("redshift", "GetClusterCredentials"),
+    ("redshift", "GetClusterCredentialsWithIAM"),
+    ("redshift-serverless", "GetCredentials"),
+];
+
+/// The operations of [`SECRET_VALUE_OPERATIONS`] that a rule with these `services` and
+/// `operations` lets through, as `<service>:<operation>`.
+pub fn secret_value_reach(
+    services: Option<&[String]>,
+    operations: Option<&[String]>,
+) -> Vec<String> {
+    let patterns: Option<Vec<OperationPattern>> = operations.map(|values| {
+        values
+            .iter()
+            .filter_map(|value| OperationPattern::parse(value))
+            .collect()
+    });
+    SECRET_VALUE_OPERATIONS
+        .into_iter()
+        .filter(|(service, operation)| {
+            reaches_service(
+                services.map(|allowed| allowed.iter().any(|allowed| allowed == service)),
+                service,
+            ) && patterns.as_ref().is_none_or(|patterns| {
+                patterns
+                    .iter()
+                    .any(|pattern| pattern.allows(service, operation))
+            })
+        })
+        .map(|(service, operation)| format!("{service}:{operation}"))
+        .collect()
+}
+
 pub fn customer_hosted_reach(services: Option<&[String]>) -> Vec<&'static str> {
     CUSTOMER_HOSTED_SERVICES
         .into_iter()

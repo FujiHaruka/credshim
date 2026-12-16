@@ -46,7 +46,8 @@ eks_clusters = ["my-cluster"]                # EKS cluster tokens; none if omitt
 ```
 
 - `services` matches the service name in the signing scope.
-- `operations` is an allowlist of `<service>:<operation>`. A trailing `*` is a prefix match, and `s3:*` is every operation of that service. An operation that is not in the allowlist, and a request whose operation cannot be identified, get a 403 `CredShimOperationNotAllowed` and are not sent to AWS.
+- `operations` is an allowlist of `<service>:<operation>`. A trailing `*` is a prefix match, and `s3:*` is every operation of that service. An operation that is not in the allowlist, and a request whose operation cannot be identified, get a 403 `CredShimOperationNotAllowed` and are not sent to AWS. The message names the operation as an entry for this list (for example `dynamodb:ListTables`).
+- An allowlist that includes operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter*`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others), or a rule without `operations` whose services have them, is marked `!!` by `config check`. Through such an operation the agent gets the value itself, not only its use.
 - To build the allowlist, first use it without `operations` and collect the operation names shown in `operation` in `credshim-svc tail`.
 - When more than one operation matches the same request shape (for example `GetBucketLifecycle` and `GetBucketLifecycleConfiguration`), you must allow both.
 - Exceeding `limits` gives a 429 `CredShimLimitExceeded`.
