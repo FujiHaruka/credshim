@@ -98,9 +98,11 @@ ${dev_uid:+client_uids = [$dev_uid]}
 socket = "$agent/agent.sock"
 ${dev_uid:+client_uids = [$dev_uid]}
 
+# The development user adds an HTTP preset's rule with a new key itself: credshim add openai
+# and proposes other changes (credshim propose <file>), which you apply with: sudo $bin review <id>
 # Run every step below from a session the development user does not own (another console,
 # or an SSH login as the administrator): its processes can read what is typed into its terminals.
-# Add rules with: $bin preset openai | sudo -u $user tee -a $state/config.toml
+# Add rules by hand with: $bin preset openai | sudo -u $user tee -a $state/config.toml
 # then register the secret: sudo -u $user $bin secret set openai
 # then run "sudo $bin service reload" so $public/keys.env carries the new dummies
 # and the proxy picks them up without dropping open connections

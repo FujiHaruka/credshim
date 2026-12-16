@@ -2,7 +2,7 @@
 
 The configuration file is TOML. In the recommended setup it is `/var/lib/credshim/config.toml` (only the service user can read and write it). In the trial setup it is `~/.config/credshim/config.toml`.
 
-The commands on this page are for the recommended setup. `$user`, `$bin`, and `credshim-svc` are [the install variables](install.md#set-the-variables). For the trial setup, read them as described in [adapting the commands](install.md#adapting-the-commands-to-the-trial-setup). Edit the configuration file in the admin session, for example with `sudo -u $user vi /var/lib/credshim/config.toml`.
+The commands on this page are for the recommended setup. `$user`, `$bin`, and `credshim-svc` are [the install variables](install.md#set-the-variables). For the trial setup, read them as described in [adapting the commands](install.md#adapting-the-commands-to-the-trial-setup). Edit the configuration file in the admin session, for example with `sudo -u $user vi /var/lib/credshim/config.toml`. The developer user does not edit it: it [adds preset rules](#adding-a-preset-yourself) itself and [proposes](#proposing-a-change) other changes, which the admin applies with one command.
 
 ## Writing rules
 
@@ -68,6 +68,55 @@ The table shows which settings apply on reload and which need a restart. If you 
 | --- | --- |
 | `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, `[view]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
+## Adding a preset yourself
+
+The developer user can add a rule from one of the HTTP presets (`openai`, `anthropic`, `gemini`, `github`) with a new key, without the admin and without a reload:
+
+```sh
+credshim add openai                                  # type a key you just created at the provider
+credshim add openai --from-env-file .env             # or take the key a project's .env holds now
+credshim add github --name github-work               # a second key for the same service
+```
+
+- `add` hands the key to the running proxy through the view socket. The proxy writes the preset's rule to the config as it is, stores the key, and loads the rule at once. `add` prints the dummy (`OPENAI_API_KEY='sk-credshim-openai-…'`), and `credshim env --keys` prints them all. `/etc/credshim/keys.env` and `policy.txt` catch up at the next `service reload`.
+- It only adds. The rule name and the secret name must be new: a name the config uses, a secret that is stored, or a name that starts with `credshim-` (kept for CredShim's own secrets) is refused. So the developer user cannot replace a key the admin stored or change where a key goes, and the destination comes from the preset built into the binary, not from whoever runs `add`. Replacing a key and every other rule stay with the admin: [propose](#proposing-a-change) them.
+- With `--from-env-file`, the key comes from a file that the developer user, and so its agents, could read before. The proxy takes it but marks the rule: `config policy`, `policy.txt` and the dashboard show it with `!!` until the admin stores a new key with `credshim-svc secret set <name>`. The line in the file gets the dummy in place of the key (`--var` names another variable). Create a new key at the provider and revoke the old one when you can ([Replace existing credentials](install.md#6-replace-existing-credentials)).
+- Without `--from-env-file`, a person types the key at a terminal; `add` refuses a pipe.
+- The rule gets the preset's environment variable unless another rule has it, and the preset's base URL prefix unless another rule has it (then `/<name>`).
+- Each addition is in the audit log with the rule, the preset, whether the key came from a file, and the uid that added it, and the config gets a comment that says the same.
+- `[view] developer_adds = false` turns this off; `add` then names `propose` instead. The `command` secret store is read-only, so `add` cannot store a key in it.
+- In the trial setup, `add` needs `[view] socket` in the config ([Dashboard](dashboard.md#the-view-socket)).
+
+## Proposing a change
+
+Any other change to the rules goes to the admin as a proposal. The developer user and its agents write a draft with only the sections to add or replace, and hand it to the running proxy:
+
+```sh
+credshim config check draft.toml                     # anyone: the table of destinations and every problem
+credshim propose draft.toml --note "the app lists models"
+```
+
+- A proposal may hold `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]` and `[[aws_assume_role]]`. An entry with the name of one the config has replaces it whole, and any other entry is added. Other sections, such as `[secrets]` or `[view]`, are for the admin to edit in the config itself. Removing a rule is not a proposal: the admin edits the config.
+- The proxy checks the proposal against the whole config and refuses one that would not load, with every problem and its docs. It keeps a copy where the developer user cannot write, so changing the draft afterwards changes nothing: what the admin reviews is what was proposed.
+- `propose` prints the table of destinations, names the entries it replaces, and ends with the one command for the admin. The dashboard lists the waiting proposals on its Proposals tab. At most 20 wait at a time, each at most 32 KiB.
+- Each proposal is in the audit log with its id, the rules it names and the uid that proposed it.
+
+## Reviewing a proposal
+
+The admin applies a proposal with one command, in the admin session:
+
+```sh
+sudo $bin review                                     # list the waiting proposals
+sudo $bin review 1a2b3c4d                            # show one, confirm, apply and reload
+sudo $bin review 1a2b3c4d --reject                   # drop one
+```
+
+- `review <id>` prints the table of destinations for the proxy's copy, and what each entry it replaces is now, then asks for confirmation. Check every destination marked `!!` with the service first.
+- It then asks for each secret the proposal names that is not stored yet (typed at the terminal, as with `secret set`), generates each SSH key it names that does not exist yet (printing the public key), writes the config, and runs `service reload`. If the reload's check fails, it puts the old config back and the proposal keeps waiting. It ends with the `aws sso login` command for each new AWS SSO session.
+- Sections that need a restart, such as OAuth and SSH, still need `sudo $bin service install` afterwards ([Applying changes](#applying-changes)).
+- Applying and rejecting are in the audit log, by `admin`.
+- In the trial setup, run `credshim review` as yourself; it ends with the reload command instead of running it.
+
 ## Switches
 
 Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_role]]`, and `[[aws_assume_role]]`; the switch has the name of the rule. An `[[aws_assume_role]]` has no `off_by_default` and is on until someone turns it off. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
@@ -105,9 +154,9 @@ credshim config check draft.toml
 
 - It lists every problem it finds at once, each with the `credshim docs` section to read. An error in the config, from any command, points to the section for the part of the file it is in.
 - When the draft is valid, it prints where it lets each real key go: for each rule, the secret, the destination, and the allowed methods, paths, and limits. An OAuth provider lists its token endpoint, its revoke endpoint, and each resource host, with what each receives. A destination that does not come from a preset is marked `!!`, and so is an AWS key or role that may call `execute-api`, whose endpoints any AWS account can run, or that lists `eks_clusters`, whose tokens work without the proxy, or that can call operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others; a rule without `operations` can call all of those of its services); confirm them with the service before applying.
-- Review the table that your own run prints, on a copy of the draft that its author cannot change, and apply that copy. A table relayed in a message, or a check of a file the author can still edit, does not show what will be applied. Control characters in the output are printed escaped, so a draft cannot redraw the table.
-- It then prints the steps that apply it: the secrets to store, the AWS SSO sessions to log in to, and the reload command. Run them in the admin session. A person types `secret set` and `aws sso login` at a terminal.
-- It cannot see clashes with what is already in the config, such as a rule name used twice. `service reload` checks the whole config before it applies anything and keeps the running config if the check fails.
+- Review the table that your own run prints, on a copy of the draft that its author cannot change, and apply that copy. A table relayed in a message, or a check of a file the author can still edit, does not show what will be applied. `credshim propose` makes that copy in the proxy, and `review` prints the table for it. Control characters in the output are printed escaped, so a draft cannot redraw the table.
+- It then names `credshim propose` for the draft, and the steps that apply it by hand: the secrets to store, the AWS SSO sessions to log in to, and the reload command. Run them in the admin session. A person types `secret set` and `aws sso login` at a terminal.
+- It cannot see clashes with what is already in the config, such as a rule name used twice. `propose` checks the draft against the whole config, and `service reload` checks the whole config before it applies anything and keeps the running config if the check fails.
 
 ## Reading the rules
 
@@ -117,7 +166,7 @@ The rules are not secret: they name secrets but hold no secret or dummy value. T
 - In the trial setup, run `credshim config policy ~/.config/credshim/config.toml`.
 - `credshim config policy <file>` prints the same table for any config file, without the steps that `config check` adds.
 
-A refusal names the rule and what the request sent: for an AWS request, the service, region, and operation as an `operations` entry (`<service>:<operation>`). Compare them with the rule in the file. If the rule allows the request, the refusal came from the service, for example IAM. Otherwise, ask the person who runs CredShim to change the rule, with a draft they check with `config check`. Reading the rules does not let anyone change them.
+A refusal names the rule and what the request sent: for an AWS request, the service, region, and operation as an `operations` entry (`<service>:<operation>`). Compare them with the rule in the file. If the rule allows the request, the refusal came from the service, for example IAM. Otherwise, propose the change (`credshim propose`) for the person who runs CredShim to review. Reading the rules does not let anyone change them.
 
 ## Base URL mode
 

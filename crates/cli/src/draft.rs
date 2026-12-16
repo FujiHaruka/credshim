@@ -7,6 +7,7 @@ use anyhow::bail;
 use credshim_aws::rule::{customer_hosted_reach, secret_value_reach};
 use credshim_core::{DEFAULT_PORT, Limits};
 
+use crate::changes::Marks;
 use crate::config::{self, Config};
 use crate::handoff::{Handoff, shell_word};
 use crate::preset;
@@ -25,7 +26,7 @@ pub fn policy(path: &Path) -> anyhow::Result<String> {
     Ok(printable_lines(&format!(
         "The rules of {}. They name secrets but hold no secret or dummy value (credshim docs {POLICY_TOPIC}).\n\n{}",
         path.display(),
-        destinations(&config)
+        destinations(&config, &Marks::load(&crate::changes::config_dir_of(path)))
     )))
 }
 
@@ -39,9 +40,13 @@ pub fn check(path: &Path, handoff: &Handoff) -> anyhow::Result<String> {
         "{} is a valid config.\n\
          Not checked here: whether its secrets are stored, the CA, and file permissions. `credshim run --check` checks them, and `service reload` runs it before it applies anything.\n\n\
          {}\n\
-         To apply it, a person with admin access runs these steps:\n{}",
+         To apply it, hand it to the admin: `credshim propose {}` keeps a copy in the proxy that cannot change, and the admin applies that copy with one command, `{}`, which asks for its new secrets and reloads (credshim docs {}).\n\n\
+         Or a person with admin access applies it by hand:\n{}",
         path.display(),
-        destinations(&config),
+        destinations(&config, &Marks::default()),
+        shell_word(&path.display().to_string()),
+        handoff.as_admin("review <id>"),
+        crate::changes::PROPOSE_TOPIC,
         numbered(&steps)
     )))
 }
@@ -130,9 +135,9 @@ impl Entries {
     }
 }
 
-pub fn destinations(config: &Config) -> String {
+pub fn destinations(config: &Config, marks: &Marks) -> String {
     let mut out = String::from("Where it lets each real key go:\n");
-    let entries = policy_entries(config);
+    let entries = policy_entries(config, marks);
     for entry in &entries {
         let _ = writeln!(out, "  {} {:?}: {}", entry.kind, entry.name, entry.summary);
         for detail in &entry.details {
@@ -146,11 +151,11 @@ pub fn destinations(config: &Config) -> String {
 }
 
 /// The rules of a config as JSON, for the dashboard: no secret or dummy value.
-pub fn policy_json(config: &Config) -> serde_json::Value {
-    serde_json::to_value(policy_entries(config)).unwrap_or_default()
+pub fn policy_json(config: &Config, marks: &Marks) -> serde_json::Value {
+    serde_json::to_value(policy_entries(config, marks)).unwrap_or_default()
 }
 
-pub fn policy_entries(config: &Config) -> Vec<PolicyEntry> {
+pub fn policy_entries(config: &Config, marks: &Marks) -> Vec<PolicyEntry> {
     let mut entries = Entries(Vec::new());
     for rule in &config.rules {
         let target = format!(
@@ -182,6 +187,7 @@ pub fn policy_entries(config: &Config) -> Vec<PolicyEntry> {
             limits(&rule.limits)
         );
         switch(&mut out, rule.off_by_default, None);
+        added(&mut out, marks, &rule.name, &rule.secret);
         entries.push("rule", &rule.name, summary, &out, None);
     }
     for key in &config.aws_keys {
@@ -353,6 +359,26 @@ fn limits(limits: &Limits) -> String {
         "none".to_string()
     } else {
         set.join(", ")
+    }
+}
+
+fn added(out: &mut String, marks: &Marks, name: &str, secret: &str) {
+    let Some(mark) = marks.get(name) else {
+        return;
+    };
+    let _ = writeln!(
+        out,
+        "      added by uid {} with `credshim add {}` at {}",
+        mark.by,
+        mark.preset,
+        crate::changes::rfc3339(mark.at)
+    );
+    if mark.imported {
+        let _ = writeln!(
+            out,
+            "      its key came from a file the developer user could read  !! replace it with a new key: {}",
+            Handoff::current().as_service(&format!("secret set {}", shell_word(secret)), None)
+        );
     }
 }
 

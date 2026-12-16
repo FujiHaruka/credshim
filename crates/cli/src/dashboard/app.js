@@ -7,6 +7,7 @@ const REFUSED = new Set(["deny", "not_allowed", "off", "limited", "misdirected",
 const USED = new Set(["inject", "oauth", "resign", "assume_role", "eks_token"]);
 const MAX_ENTRIES = 5000;
 const MAX_ROWS = 1000;
+const CHANGES = new Set(["switch", "add", "propose", "apply", "reject"]);
 
 const state = {
   overview: null,
@@ -77,7 +78,7 @@ function untilText(seconds) {
 }
 
 function decisionClass(decision) {
-  if (decision === "switch") return "info";
+  if (CHANGES.has(decision)) return "info";
   if (decision === "off" || decision === "limited") return "warn";
   if (REFUSED.has(decision)) return "bad";
   if (USED.has(decision)) return "good";
@@ -91,6 +92,10 @@ function badge(text, kind) {
 function requestText(fields) {
   if (str(fields.ingress) === "switch") {
     return `switch ${str(fields.rules)} turned ${str(fields.state)} by ${str(fields.by) || "?"}${fields.until ? ` until ${untilText(Number(fields.until))}` : ""}`;
+  }
+  if (str(fields.ingress) === "config") {
+    const proposal = fields.proposal ? ` (proposal ${str(fields.proposal)})` : "";
+    return `config ${str(fields.decision)} ${str(fields.rules)}${proposal} by ${str(fields.by) || "?"}`;
   }
   if (str(fields.ingress) === "ssh_agent") {
     return `ssh ${str(fields.user)}@${str(fields.host_key)}`;
@@ -350,7 +355,7 @@ function renderRefusal(group) {
 // ---- activity ----
 
 function kindOf(decision) {
-  if (decision === "switch") return "switch";
+  if (CHANGES.has(decision)) return "switch";
   if (REFUSED.has(decision)) return "refused";
   if (USED.has(decision)) return "used";
   return "pass";
@@ -431,6 +436,47 @@ function renderRules() {
   }));
 }
 
+// ---- proposals ----
+
+function proposals() {
+  return state.overview && Array.isArray(state.overview.proposals) ? state.overview.proposals : [];
+}
+
+function entryLines(entry) {
+  const lines = [entry.summary, ...(entry.details || [])];
+  return el("ul", { class: "details" }, lines.map((line, index) => {
+    const warning = warnLine(str(line));
+    const text = warning === null ? str(line) : str(line).slice(0, str(line).indexOf("!!")).trim();
+    return el("li", { class: [index === 0 ? "summary" : "", warning === null ? "" : "warn"].join(" ").trim() },
+      text, warning === null ? null : el("div", {}, `⚠ ${warning}`));
+  }));
+}
+
+function renderProposals() {
+  const list = proposals();
+  document.getElementById("proposal-count").textContent = list.length ? String(list.length) : "";
+  const cards = document.getElementById("proposal-cards");
+  if (!list.length) {
+    clear(cards, el("div", { class: "empty" }, state.overview ? "No proposal is waiting." : "Loading."));
+    return;
+  }
+  clear(cards, list.map((proposal) => {
+    const replaces = Array.isArray(proposal.replaces) ? proposal.replaces.map(str) : [];
+    const entries = Array.isArray(proposal.entries) ? proposal.entries : [];
+    return el("div", { class: "card" },
+      el("div", { class: "card-head" },
+        badge("proposal", "info"),
+        el("span", { class: "card-name" }, str(proposal.id)),
+        el("span", { class: "muted" }, ` from uid ${str(proposal.by)} at ${untilText(Number(proposal.at))}`)),
+      proposal.note ? el("div", { class: "why" }, str(proposal.note)) : null,
+      entries.map((entry) => el("div", {},
+        el("div", {}, badge(str(entry.kind), replaces.includes(`${str(entry.kind)} "${str(entry.name)}"`) ? "warn" : "info"), " ", el("b", {}, str(entry.name)),
+          replaces.includes(`${str(entry.kind)} "${str(entry.name)}"`) ? el("span", { class: "muted" }, " replaces the one the config has now") : null),
+        entryLines(entry))),
+      el("div", {}, ...snippet(str(proposal.review), "Admin, in an admin session: shows this list, asks for new secrets, applies and reloads")));
+  }));
+}
+
 // ---- switches ----
 
 let offTarget = null;
@@ -504,6 +550,7 @@ function render() {
     renderActivity();
   }
   renderRules();
+  renderProposals();
   renderSwitches();
 }
 

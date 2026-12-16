@@ -32,7 +32,9 @@ In the recommended setup the agent can read neither the config file nor the secr
 
 1. Write the sections to add in a file of your own. `credshim preset <name>` prints a ready-made rule for common APIs; for others, see `credshim docs configuration#writing-rules`.
 2. Run `credshim config check <file>` and fix every problem it lists. Each comes with the docs section to read.
-3. Give the person the draft's path and the steps that `config check` printed, in the form shown in `credshim docs agent-setup#4-hand-over`. Some of the steps, such as `secret set` and `aws sso login`, are for a person at a terminal: do not pipe a value into them or fake a terminal.
+3. Propose it: `credshim propose <file> --note "<why>"`. The proxy keeps a copy you cannot change and prints the one command for the person, `sudo ... review <id>`. Give the person that command; it shows them where each key goes, asks them for any new key, applies the change and reloads (`credshim docs configuration#proposing-a-change`).
+
+Do not run `credshim add`, and do not pipe a value into `review`, `secret set` or `aws sso login` or fake a terminal for them: they take real keys from a person.
 
 ## A note for the agent's instructions
 
@@ -51,6 +53,7 @@ the destinations its rules allow; do not look for real keys or work around a ref
   is done, turn it back off with `credshim disable <rule>`.
 - When a tool cannot connect or gets a certificate error, run `credshim doctor`.
 - CredShim's rules are in /etc/credshim/policy.txt. To change them, write a draft, check it
-  with `credshim config check <file>`, and give me the draft and the steps it prints.
+  with `credshim config check <file>`, propose it with `credshim propose <file>`, and give me
+  the `review` command it prints.
 - `credshim docs` prints the CredShim docs for this version.
 ```

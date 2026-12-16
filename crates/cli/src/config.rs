@@ -80,6 +80,7 @@ pub struct StatusConfig {
 pub struct ViewConfig {
     pub socket: Option<PathBuf>,
     pub client_uids: Option<Vec<u32>>,
+    pub developer_adds: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -461,7 +462,7 @@ impl Config {
     }
 }
 
-const SERVICE_STATE_DIR: &str = "/var/lib/credshim";
+pub const SERVICE_STATE_DIR: &str = "/var/lib/credshim";
 
 pub fn config_dir() -> anyhow::Result<PathBuf> {
     let service = Path::new(SERVICE_STATE_DIR);

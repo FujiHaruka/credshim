@@ -37,6 +37,7 @@ tempfile.workspace = true
 time = { workspace = true, features = ["formatting"] }
 tokio.workspace = true
 toml.workspace = true
+toml_edit = "0.25.21"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
@@ -44,6 +45,7 @@ tracing-subscriber.workspace = true
 workspace = true
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["pty", "fs"] }
 tempfile.workspace = true
 credshim-secrets.workspace = true
 secrecy.workspace = true

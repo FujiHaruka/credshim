@@ -25,12 +25,14 @@ case $(uname -s) in
   Darwin)
     service_user=_credshim
     service_file=/Library/LaunchDaemons/dev.credshim.proxy.plist
+    bin=/Library/CredShim/bin/credshim
     owner_of() { stat -f %Su "$1"; }
     mode_of() { stat -f %Lp "$1"; }
     ;;
   *)
     service_user=credshim
     service_file=/etc/systemd/system/credshim.service
+    bin=/usr/local/libexec/credshim/credshim
     owner_of() { stat -c %U "$1"; }
     mode_of() { stat -c %a "$1"; }
     ;;
@@ -93,6 +95,24 @@ if [[ -S $view/view.sock ]]; then
   check "view socket, which shows the rules and the audit log, is owned by $service_user" test "$(owner_of "$view/view.sock")" = "$service_user"
 else
   echo "SKIP  no view socket in $view (no [view] section, so no credshim dashboard)"
+fi
+if [[ -S $view/view.sock && -x $bin ]]; then
+  scratch=$(mktemp -d)
+  printf 'OPENAI_API_KEY=verify-not-a-real-key-0123456789\n' > "$scratch/key.env"
+  printf '[view]\nclient_uids = [0]\n' > "$scratch/view.toml"
+  refused_with() {
+    local pattern=$1 out
+    shift
+    out=$(CREDSHIM_VIEW_SOCKET="$view/view.sock" "$bin" "$@" 2>&1) && return 1
+    grep -qE "$pattern" <<<"$out"
+  }
+  check "credshim add cannot take a name kept for CredShim's own secrets" \
+    refused_with "kept for CredShim's own secrets|turned off adding rules" add openai --name credshim-oauth-vault-key --from-env-file "$scratch/key.env"
+  check "credshim propose cannot change settings other than the rules" \
+    refused_with 'is for the admin' propose "$scratch/view.toml"
+  check "credshim review, which writes the service's config, needs root" \
+    refused_with 'run it with sudo' review
+  rm -rf "$scratch"
 fi
 check "public CA certificate is readable" test -r "$public/ca.pem"
 check "trust bundle is readable" test -r "$public/bundle.pem"

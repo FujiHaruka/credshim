@@ -39,13 +39,17 @@ The audit log, newest first, following new entries. Filter by what happened (ref
 
 The running proxy's rules, as `credshim config policy` prints them: where each real key may go, what each rule allows, whether its switch is on, and how many requests it has used, denied, or refused. Lines that `config check` marks with `!!` are marked ⚠. A reload of the proxy shows here too.
 
+### Proposals
+
+The changes the developer user or an agent proposed with `credshim propose` and that wait for the admin: who proposed each and when, its note, and where it lets each real key go, with ⚠ on the lines `config check` marks `!!` and the entries it replaces marked. Each shows the one command the admin runs, `sudo $bin review <id>`. The page cannot apply a proposal ([Proposing a change](configuration.md#proposing-a-change)).
+
 ### Switches
 
 Each switch, whether it is on, its default, and until when. **Turn off** turns a rule off for a while, with a reason for the audit log, like `credshim disable`. For a rule that is off, it shows the command the admin runs to turn it on.
 
 ## The view socket
 
-The dashboard reads from the proxy through the view socket. It answers only these requests: the counters, the switches, and the rules; entries of the audit log; and turning a switch off. It has no request that turns a switch on. The status socket, which only the service user can open, does that.
+The dashboard reads from the proxy through the view socket. It answers only these requests: the counters, the switches, the rules, and the waiting proposals; entries of the audit log; turning a switch off; and the changes that do no harm whoever makes them, which `credshim add`, `credshim propose` and `credshim env --keys` use ([Changes from the developer user](threat-model.md#changes-from-the-developer-user)). It has no request that turns a switch on or applies a proposal. The status socket, which only the service user can open, turns switches on, and `review` applies proposals.
 
 The configuration that `service install` writes has it:
 
@@ -57,6 +61,7 @@ client_uids = [1000]
 
 - `client_uids` lists the users, besides the service user and root, that may connect. `service install --user <development-user>` writes that user's uid. Without it, the socket is closed to everyone else (mode 0600). The proxy checks the peer's uid on each connection (`SO_PEERCRED` / `getpeereid`).
 - `credshim env` exports the path as `CREDSHIM_VIEW_SOCKET`, so `/etc/credshim/env` carries it.
+- `developer_adds = false` refuses `credshim add`, so only the admin adds rules ([Adding a preset yourself](configuration.md#adding-a-preset-yourself)). It is read at each `add`.
 - `[view]` takes effect when the proxy restarts, not on a reload.
 
 An install from before this section existed does not have it. `service install` and `service upgrade` print a note with the lines to add to `/var/lib/credshim/config.toml`. Add them, then restart the service with `sudo credshim service install`.
