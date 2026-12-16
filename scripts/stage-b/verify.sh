@@ -106,10 +106,12 @@ if [[ -S $view/view.sock && -x $bin ]]; then
     out=$(CREDSHIM_VIEW_SOCKET="$view/view.sock" "$bin" "$@" 2>&1) && return 1
     grep -qE "$pattern" <<<"$out"
   }
-  check "credshim add cannot take a name the config uses, such as a stored secret's" \
-    refused_with 'already uses the name|turned off adding rules' add openai --name credshim-oauth-vault-key --from-env-file "$scratch/key.env"
+  check "credshim add cannot take a name kept for CredShim's own secrets" \
+    refused_with "kept for CredShim's own secrets|turned off adding rules" add openai --name credshim-oauth-vault-key --from-env-file "$scratch/key.env"
   check "credshim propose cannot change settings other than the rules" \
     refused_with 'is for the admin' propose "$scratch/view.toml"
+  check "credshim review, which writes the service's config, needs root" \
+    refused_with 'run it with sudo' review
   rm -rf "$scratch"
 fi
 check "public CA certificate is readable" test -r "$public/ca.pem"

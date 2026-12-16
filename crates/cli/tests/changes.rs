@@ -252,6 +252,10 @@ async fn the_developer_cannot_replace_a_secret_reuse_a_name_or_add_other_rules()
         ),
         (add("aws", None), "not a preset the developer user can add"),
         (add("github", Some("../x")), "must be non-empty"),
+        (
+            add("github", Some("credshim-aws-sso-later")),
+            "kept for CredShim's own secrets",
+        ),
     ] {
         match ask_view(&proxy.socket, &request).await.unwrap() {
             ViewAnswer::Error { error } => assert!(error.contains(expected), "{error}"),

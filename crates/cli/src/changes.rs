@@ -436,6 +436,11 @@ impl Daemon {
         }
         let name = request.name.unwrap_or_else(|| preset.name.to_string());
         credshim_secrets::check_name(&name)?;
+        if name.starts_with("credshim-") {
+            bail!(
+                "names that start with credshim- are kept for CredShim's own secrets; pick another with --name"
+            );
+        }
         if names_in_use(&config).contains(name.as_str()) {
             bail!("the config already uses the name {name:?}; pick another with --name");
         }
