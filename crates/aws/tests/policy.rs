@@ -970,29 +970,35 @@ fn the_session_manager_data_channel_is_resigned_as_open_data_channel() {
         ["OpenDataChannel"]
     );
     let parts = signed("GET", uri, "ssmmessages", &[]);
-    let Decision::Resign(resign) = credshim_aws::policy::decide(&rules(), host, &parts, Some(b""))
+    let any_operation = rules();
+    let Decision::Resign(resign) =
+        credshim_aws::policy::decide(&any_operation, host, &parts, Some(b""))
     else {
         panic!("the data channel was not re-signed");
     };
     assert_eq!(resign.labels.operation.as_deref(), Some("OpenDataChannel"));
     assert_eq!(
         reason(credshim_aws::policy::decide(
-            &rules(),
+            &any_operation,
             "ssm.ap-northeast-1.amazonaws.com",
             &parts,
             Some(b"")
         )),
         Reason::EndpointMismatch
     );
-    let decide = |operations: &[&str]| {
-        credshim_aws::policy::decide(&with_operations(operations), host, &parts, Some(b""))
-    };
+    let listed = with_operations(&["ssm:StartSession", "ssmmessages:OpenDataChannel"]);
     assert!(matches!(
-        decide(&["ssm:StartSession", "ssmmessages:OpenDataChannel"]),
+        credshim_aws::policy::decide(&listed, host, &parts, Some(b"")),
         Decision::Resign(_)
     ));
+    let unlisted = with_operations(&["ssm:StartSession"]);
     assert_eq!(
-        reason(decide(&["ssm:StartSession"])),
+        reason(credshim_aws::policy::decide(
+            &unlisted,
+            host,
+            &parts,
+            Some(b"")
+        )),
         Reason::OperationNotAllowed
     );
 }
