@@ -3,6 +3,10 @@ import pathlib
 import sys
 
 CREDENTIAL_MEMBERS = {"secretaccesskey", "sessiontoken"}
+UNMODELED_ENDPOINTS = [("ssmmessages", "ssmmessages")]
+UNMODELED_REST_OPERATIONS = [
+    ("ssmmessages", "ssmmessages", "OpenDataChannel", "GET", "/v1/data-channel/{SessionId}", (), ()),
+]
 
 
 def returns_credentials(shapes, name, seen):
@@ -71,9 +75,9 @@ def write_rest_operations(out_path, version, rows):
 
 
 def main(data, version, endpoints_out, rest_out):
-    endpoints = set()
+    endpoints = set(UNMODELED_ENDPOINTS)
     rows = []
-    rest_rows = []
+    rest_rows = list(UNMODELED_REST_OPERATIONS)
     for model in sorted(pathlib.Path(data).glob("*/*/service-2.json")):
         service = json.loads(model.read_text())
         meta = service["metadata"]

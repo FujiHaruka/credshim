@@ -309,7 +309,7 @@ async fn an_aws_rule_that_returns_secret_values_is_marked() {
     let home = tempfile::tempdir().unwrap();
     let draft = write_draft(
         home.path(),
-        "[[aws_key]]\nname = \"config-reader\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\noperations = [\"ssm:GetParameter*\", \"secretsmanager:ListSecrets\", \"kms:Decrypt\"]\n\n[[aws_key]]\nname = \"storage\"\ndummy_access_key_id = \"CREDSHIMAWS9876543210ZYXWVU\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"s3\"]\n\n[[aws_key]]\nname = \"registry\"\ndummy_access_key_id = \"CREDSHIMAWS1111111111ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"ecr\", \"s3\"]\n",
+        "[[aws_key]]\nname = \"config-reader\"\ndummy_access_key_id = \"CREDSHIMAWS0123456789ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\noperations = [\"ssm:GetParameter*\", \"ssm:StartSession\", \"secretsmanager:ListSecrets\", \"kms:Decrypt\"]\n\n[[aws_key]]\nname = \"storage\"\ndummy_access_key_id = \"CREDSHIMAWS9876543210ZYXWVU\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"s3\"]\n\n[[aws_key]]\nname = \"registry\"\ndummy_access_key_id = \"CREDSHIMAWS1111111111ABCDEF\"\naccess_key_id = \"aws-access-key-id\"\nsecret_access_key = \"aws-secret-access-key\"\nservices = [\"ecr\", \"s3\"]\n",
     );
 
     let checked = output(home.path(), &["config", "check", &draft]).await;
@@ -318,7 +318,7 @@ async fn an_aws_rule_that_returns_secret_values_is_marked() {
     let stdout = text(&checked.stdout);
     let marker = "  !! the response carries the value to the client: confirm the rule needs it\n";
     assert!(
-        stdout.contains(&format!("      returns secret values through ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath, ssm:GetParameterHistory, kms:Decrypt{marker}")),
+        stdout.contains(&format!("      returns secret values through ssm:GetParameter, ssm:GetParameters, ssm:GetParametersByPath, ssm:GetParameterHistory, ssm:StartSession, kms:Decrypt{marker}")),
         "{stdout}"
     );
     assert!(

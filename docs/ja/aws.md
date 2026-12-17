@@ -47,7 +47,7 @@ eks_clusters = ["my-cluster"]                # EKS クラスタのトークン�
 
 - `services` は署名のスコープに入るサービス名で照合する。
 - `operations` は `<サービス>:<操作名>` の許可リスト。末尾の `*` は前方一致で、`s3:*` はそのサービスの全操作。許可リストに無い操作と、操作を特定できないリクエストは `CredShimOperationNotAllowed` の 403 になり、AWS には送らない。メッセージには、このリストの書き方で操作名が出る（`dynamodb:ListTables` など）。
-- 応答に秘密の値が入る操作（`secretsmanager:GetSecretValue`、`ssm:GetParameter*`、`kms:Decrypt`、`ecr:GetAuthorizationToken` など）を含む許可リストと、そうした操作を持つサービスに届く `operations` の無いルールには、`config check` が `!!` を付ける。こうした操作を通すと、エージェントは使うだけでなく値そのものを手にする。
+- 応答に秘密の値が入る操作（`secretsmanager:GetSecretValue`、`ssm:GetParameter*`、`ssm:StartSession`、`kms:Decrypt`、`ecr:GetAuthorizationToken` など）を含む許可リストと、そうした操作を持つサービスに届く `operations` の無いルールには、`config check` が `!!` を付ける。こうした操作を通すと、エージェントは使うだけでなく値そのものを手にする。
 - 許可リストを作るには、まず `operations` を書かずに使い、`credshim-svc tail` の `operation` に出る操作名を集めるとよい。
 - 同じ形のリクエストに当てはまる操作が複数あるとき（たとえば `GetBucketLifecycle` と `GetBucketLifecycleConfiguration`）は、その両方を許可する必要がある。
 - `limits` を超えると `CredShimLimitExceeded` の 429。
@@ -234,3 +234,11 @@ if [ "$get_token" = 1 ]; then
 fi
 exec "$real_aws" "$@"
 ```
+
+## Session Manager（SSM）
+
+`aws ssm start-session` はプロキシ経由で動く。ポートフォワード（`AWS-StartPortForwardingSession`、`AWS-StartPortForwardingSessionToRemoteHost`）も同じ。`aws` コマンドが `ssm:StartSession` を呼び、続いて `session-manager-plugin` が `ssmmessages.<リージョン>.amazonaws.com` への WebSocket を、持っているアクセスキーで署名して開く（バージョン 1.2.764.0 以降。それより前は署名せずに送り、そのままプロキシを通る）。プロキシはこの要求を、操作 `ssmmessages:OpenDataChannel` として他の要求と同じく署名し直し、そのあとの WebSocket は中身を見ずに中継する。
+
+- `services` を書くなら `ssm` と `ssmmessages` の両方を挙げる。`operations` を書くなら `ssm:StartSession`、`ssm:TerminateSession`、`ssmmessages:OpenDataChannel` を、再接続するなら `ssm:ResumeSession` も足す。プロキシが WebSocket を拒否すると、`session-manager-plugin` は `Starting session with SessionId` のあと何も表示せずに再試行を続ける。拒否は `credshim-svc tail` に出る。
+- `ssm:StartSession` と `ssm:ResumeSession` の応答にはセッショントークンが入る。持っている者は、セッションが終了するか時間切れになるまで、プロキシを通さず署名も無しにそのセッションのデータチャネルを開ける。そのため `credshim config check` は、これらを呼べるルールに `!!` を付ける。ロールがセッションを始められるインスタンスとドキュメントは、CredShim が無いときと同じく IAM で絞る。[脅威モデル](threat-model.md#aws-認証情報) を参照。
+- `session-manager-plugin` は Go のプログラムで、macOS では開発用 CA をキーチェーン経由でしか信頼しない（[macOS の Go 製ツール](troubleshooting.md#macos-の-go-製ツール)）。

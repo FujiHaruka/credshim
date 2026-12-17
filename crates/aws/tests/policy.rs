@@ -961,6 +961,42 @@ fn rest_operations_are_identified_by_their_most_specific_route() {
     );
 }
 
+#[test]
+fn the_session_manager_data_channel_is_resigned_as_open_data_channel() {
+    let host = "ssmmessages.ap-northeast-1.amazonaws.com";
+    let uri = "/v1/data-channel/user@example.com-0123456789abcdef?role=publish_subscribe&cell-number=AAEAAQ";
+    assert_eq!(
+        identified("GET", host, uri, "ssmmessages", &[]),
+        ["OpenDataChannel"]
+    );
+    let parts = signed("GET", uri, "ssmmessages", &[]);
+    let Decision::Resign(resign) = credshim_aws::policy::decide(&rules(), host, &parts, Some(b""))
+    else {
+        panic!("the data channel was not re-signed");
+    };
+    assert_eq!(resign.labels.operation.as_deref(), Some("OpenDataChannel"));
+    assert_eq!(
+        reason(credshim_aws::policy::decide(
+            &rules(),
+            "ssm.ap-northeast-1.amazonaws.com",
+            &parts,
+            Some(b"")
+        )),
+        Reason::EndpointMismatch
+    );
+    let decide = |operations: &[&str]| {
+        credshim_aws::policy::decide(&with_operations(operations), host, &parts, Some(b""))
+    };
+    assert!(matches!(
+        decide(&["ssm:StartSession", "ssmmessages:OpenDataChannel"]),
+        Decision::Resign(_)
+    ));
+    assert_eq!(
+        reason(decide(&["ssm:StartSession"])),
+        Reason::OperationNotAllowed
+    );
+}
+
 fn with_operations(operations: &[&str]) -> Vec<AwsRule> {
     let mut rule = spec("dev", DUMMY);
     rule.operations = Some(operations.iter().map(|op| op.to_string()).collect());

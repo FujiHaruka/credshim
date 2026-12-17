@@ -654,13 +654,15 @@ fn reaches_service(listed: Option<bool>, service: &str) -> bool {
 
 /// Operations whose responses carry a secret value other than AWS credentials (those are
 /// refused outright). A rule may need them, but a person should confirm it does.
-pub const SECRET_VALUE_OPERATIONS: [(&str, &str); 15] = [
+pub const SECRET_VALUE_OPERATIONS: [(&str, &str); 17] = [
     ("secretsmanager", "GetSecretValue"),
     ("secretsmanager", "BatchGetSecretValue"),
     ("ssm", "GetParameter"),
     ("ssm", "GetParameters"),
     ("ssm", "GetParametersByPath"),
     ("ssm", "GetParameterHistory"),
+    ("ssm", "StartSession"),
+    ("ssm", "ResumeSession"),
     ("kms", "Decrypt"),
     ("kms", "GenerateDataKey"),
     ("kms", "GenerateDataKeyPair"),
