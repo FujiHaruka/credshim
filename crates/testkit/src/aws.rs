@@ -11,7 +11,8 @@ use aws_sigv4::http_request::{
 use aws_sigv4::sign::v4;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
@@ -430,7 +431,10 @@ impl MockAws {
                 tokio::spawn(async move {
                     if let Ok(tls) = acceptor.accept(tcp).await {
                         let _ = auto::Builder::new(TokioExecutor::new())
-                            .serve_connection(TokioIo::new(tls), TowerToHyperService::new(router))
+                            .serve_connection_with_upgrades(
+                                TokioIo::new(tls),
+                                TowerToHyperService::new(router),
+                            )
                             .await;
                     }
                 });
@@ -483,7 +487,7 @@ fn aws_error(status: StatusCode, code: &str) -> Response {
 }
 
 async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
     let host = parts
         .headers
         .get("host")
@@ -521,6 +525,10 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
     }
     let (_, decoded) = checked.expect("verified payload");
     match host_service(&host).as_str() {
+        "ssmmessages" => match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+            Ok(upgrade) => upgrade.on_upgrade(echo).into_response(),
+            Err(rejection) => rejection.into_response(),
+        },
         "sts" => sts(&shared, &host, &parts.headers, &decoded),
         "dynamodb" => dynamodb(&parts.headers),
         "s3" => s3(&shared, &host, &parts.method, &parts.uri, decoded),
@@ -530,6 +538,20 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
             format!("{{\"service\":\"{service}\"}}"),
         )
             .into_response(),
+    }
+}
+
+async fn echo(mut socket: WebSocket) {
+    while let Some(Ok(message)) = socket.recv().await {
+        match message {
+            Message::Text(_) | Message::Binary(_) => {
+                if socket.send(message).await.is_err() {
+                    break;
+                }
+            }
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) => {}
+        }
     }
 }
 

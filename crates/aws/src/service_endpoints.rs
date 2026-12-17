@@ -388,6 +388,7 @@ pub(crate) const SERVICE_ENDPOINTS: &[(&str, &str)] = &[
     ("ssm-incidents", "ssm-incidents"),
     ("ssm-quicksetup", "ssm-quicksetup"),
     ("ssm-sap", "ssm-sap"),
+    ("ssmmessages", "ssmmessages"),
     ("sso", "sso"),
     ("sso-oauth", "oidc"),
     ("states", "states"),

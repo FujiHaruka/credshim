@@ -13,13 +13,15 @@ use credshim_testkit::{
     AwsKeys, ClientPayload, LeafCert, MockAws, MockUpstream, TestCa, capture_logs, fake_secret,
     install_crypto_provider, pattern,
 };
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, HeaderValue, StatusCode};
 use rustls::RootCertStore;
 use secrecy::SecretString;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const REGION: &str = "ap-northeast-1";
 const STS: &str = "sts.ap-northeast-1.amazonaws.com";
@@ -32,8 +34,11 @@ const COGNITO: &str = "cognito-identity.ap-northeast-1.amazonaws.com";
 const EKS: &str = "eks.ap-northeast-1.amazonaws.com";
 const EKS_CLUSTER: &str = "a95fbc8b5e2c1d3f4a5b6c7d8e9f0a1b.gr7.ap-northeast-1.eks.amazonaws.com";
 const EKS_OIDC: &str = "oidc.eks.ap-northeast-1.amazonaws.com";
+const SSMMESSAGES: &str = "ssmmessages.ap-northeast-1.amazonaws.com";
+const DATA_CHANNEL: &str =
+    "/v1/data-channel/user@example.com-0123456789abcdef?role=publish_subscribe&cell-number=AAEAAQ";
 const OPENAI: &str = "api.openai.com";
-const AWS_HOSTS: [&str; 7] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO, EKS];
+const AWS_HOSTS: [&str; 8] = [STS, DYNAMODB, LAMBDA, S3, IAM, COGNITO, EKS, SSMMESSAGES];
 
 const DUMMY: &str = "CREDSHIMDUMMYAWSACCESSKEY0001";
 const OPENAI_DUMMY: &str = "sk-credshim-openai-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -281,6 +286,37 @@ impl Fixture {
             )
             .await;
         (status, bytes)
+    }
+
+    async fn open_data_channel(
+        &self,
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>,
+        tokio_tungstenite::tungstenite::Error,
+    > {
+        let url = format!("https://{SSMMESSAGES}{DATA_CHANNEL}");
+        let mut headers = HeaderMap::new();
+        client_sign(
+            "GET",
+            &url,
+            &mut headers,
+            ClientPayload::Bytes(b""),
+            &self.dummy,
+            REGION,
+            "ssmmessages",
+        );
+        let (tcp, head) = connect(self.proxy.local_addr(), &format!("{SSMMESSAGES}:443")).await;
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        let tls = tls_over(tcp, self.roots(), SSMMESSAGES, true)
+            .await
+            .unwrap();
+        let mut request = format!("wss://{SSMMESSAGES}{DATA_CHANNEL}")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().extend(headers);
+        tokio_tungstenite::client_async(request, tls)
+            .await
+            .map(|(ws, _)| ws)
     }
 
     fn verified(&self) -> usize {
@@ -995,4 +1031,58 @@ async fn forward_head(proxy: std::net::SocketAddr, host: &str) -> String {
         .await
         .unwrap();
     read_head(&mut tcp).await
+}
+
+#[tokio::test]
+async fn the_session_manager_data_channel_is_resigned_and_relayed_as_a_websocket() {
+    let logs = capture_logs();
+    let f = Fixture::with_rule(|spec| {
+        spec.services = Some(vec!["ssm".into(), "ssmmessages".into()]);
+        spec.operations = Some(vec![
+            "ssm:StartSession".into(),
+            "ssmmessages:OpenDataChannel".into(),
+        ]);
+    })
+    .await;
+
+    let mut ws = f.open_data_channel().await.unwrap();
+    for message in [
+        Message::binary(b"\x00tunnel".to_vec()),
+        Message::text("ping"),
+    ] {
+        ws.send(message.clone()).await.unwrap();
+        assert_eq!(ws.next().await.unwrap().unwrap(), message);
+    }
+    ws.close(None).await.unwrap();
+
+    let requests = f.mock.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].verdict, Ok(()));
+    assert_eq!(
+        requests[0].uri.path_and_query().unwrap().as_str(),
+        DATA_CHANNEL
+    );
+    logs.assert_absent(&f.secrets());
+}
+
+#[tokio::test]
+async fn a_signed_data_channel_outside_the_allow_list_never_reaches_aws() {
+    let f = Fixture::with_rule(|spec| {
+        spec.services = Some(vec!["ssm".into(), "ssmmessages".into()]);
+        spec.operations = Some(vec!["ssm:StartSession".into()]);
+    })
+    .await;
+
+    let err = f.open_data_channel().await.err().unwrap();
+
+    let response = match err {
+        tokio_tungstenite::tungstenite::Error::Http(response) => response,
+        other => panic!("expected an HTTP refusal, got {other}"),
+    };
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        response.headers()["x-amzn-errortype"],
+        "CredShimOperationNotAllowed"
+    );
+    assert!(f.mock.requests().is_empty());
 }

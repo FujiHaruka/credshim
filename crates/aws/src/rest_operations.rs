@@ -9731,6 +9731,7 @@ pub(crate) const REST_OPERATIONS: &[RestOperation] = &[
     RestOperation { signing_name: "ssm-sap", endpoint_prefix: "ssm-sap", name: "TagResource", method: "POST", path: "/tags/{resourceArn}", query: &[], headers: &[] },
     RestOperation { signing_name: "ssm-sap", endpoint_prefix: "ssm-sap", name: "UntagResource", method: "DELETE", path: "/tags/{resourceArn}", query: &["tagKeys"], headers: &[] },
     RestOperation { signing_name: "ssm-sap", endpoint_prefix: "ssm-sap", name: "UpdateApplicationSettings", method: "POST", path: "/update-application-settings", query: &[], headers: &[] },
+    RestOperation { signing_name: "ssmmessages", endpoint_prefix: "ssmmessages", name: "OpenDataChannel", method: "GET", path: "/v1/data-channel/{SessionId}", query: &[], headers: &[] },
     RestOperation { signing_name: "sso-oauth", endpoint_prefix: "oidc", name: "CreateToken", method: "POST", path: "/token", query: &[], headers: &[] },
     RestOperation { signing_name: "sso-oauth", endpoint_prefix: "oidc", name: "CreateTokenWithIAM", method: "POST", path: "/token", query: &["aws_iam=t"], headers: &[] },
     RestOperation { signing_name: "sso-oauth", endpoint_prefix: "oidc", name: "RegisterClient", method: "POST", path: "/client/register", query: &[], headers: &[] },

@@ -47,7 +47,7 @@ eks_clusters = ["my-cluster"]                # EKS cluster tokens; none if omitt
 
 - `services` matches the service name in the signing scope.
 - `operations` is an allowlist of `<service>:<operation>`. A trailing `*` is a prefix match, and `s3:*` is every operation of that service. An operation that is not in the allowlist, and a request whose operation cannot be identified, get a 403 `CredShimOperationNotAllowed` and are not sent to AWS. The message names the operation as an entry for this list (for example `dynamodb:ListTables`).
-- An allowlist that includes operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter*`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others), or a rule without `operations` whose services have them, is marked `!!` by `config check`. Through such an operation the agent gets the value itself, not only its use.
+- An allowlist that includes operations whose responses carry secret values (`secretsmanager:GetSecretValue`, `ssm:GetParameter*`, `ssm:StartSession`, `kms:Decrypt`, `ecr:GetAuthorizationToken`, and others), or a rule without `operations` whose services have them, is marked `!!` by `config check`. Through such an operation the agent gets the value itself, not only its use.
 - To build the allowlist, first use it without `operations` and collect the operation names shown in `operation` in `credshim-svc tail`.
 - When more than one operation matches the same request shape (for example `GetBucketLifecycle` and `GetBucketLifecycleConfiguration`), you must allow both.
 - Exceeding `limits` gives a 429 `CredShimLimitExceeded`.
@@ -234,3 +234,11 @@ if [ "$get_token" = 1 ]; then
 fi
 exec "$real_aws" "$@"
 ```
+
+## Session Manager (SSM)
+
+`aws ssm start-session` works through the proxy, port forwarding (`AWS-StartPortForwardingSession`, `AWS-StartPortForwardingSessionToRemoteHost`) included. The `aws` command calls `ssm:StartSession`, and `session-manager-plugin` then opens a WebSocket to `ssmmessages.<region>.amazonaws.com`, signed with the access key it holds (versions 1.2.688.0 and 1.2.764.0 and later; other versions send it unsigned, and it passes the proxy as it is). The proxy re-signs that request like any other, as the operation `ssmmessages:OpenDataChannel`, and then relays the WebSocket without looking into it.
+
+- With `services`, list both `ssm` and `ssmmessages`. With `operations`, add `ssm:StartSession`, `ssm:TerminateSession`, and `ssmmessages:OpenDataChannel`, and `ssm:ResumeSession` to reconnect. `limits` count each data channel when it opens; an open one does not count toward `concurrent`. When the proxy refuses the WebSocket, `session-manager-plugin` stops after `Starting session with SessionId`, retrying or with an error depending on its version; the refusal is in `credshim-svc tail`.
+- The response of `ssm:StartSession` and `ssm:ResumeSession` holds a session token. Whoever holds it can open the session's data channel without the proxy and without a signature, until the session is terminated or times out. The same goes for `ecs:ExecuteCommand` (`aws ecs execute-command`, which also goes through `session-manager-plugin`). So `credshim config check` marks a rule that can call them with `!!`. These calls are the gate: a data channel opened without a signature carries no dummy and passes the proxy unchecked, so leaving `ssmmessages:OpenDataChannel` out of `operations` does not stop whoever holds the token. Limit the instances and documents a role may start sessions with in IAM, as you would without CredShim. See the [threat model](threat-model.md#aws-credentials).
+- `session-manager-plugin` is a Go program. On macOS it trusts the development CA only through the keychain ([Go tools on macOS](troubleshooting.md#go-tools-on-macos)).
