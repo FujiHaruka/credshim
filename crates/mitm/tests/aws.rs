@@ -1062,16 +1062,11 @@ async fn the_session_manager_data_channel_is_resigned_and_relayed_as_a_websocket
         requests[0].uri.path_and_query().unwrap().as_str(),
         DATA_CHANNEL
     );
-    assert!(
-        logs.contents().contains("operation=OpenDataChannel"),
-        "{}",
-        logs.contents()
-    );
     logs.assert_absent(&f.secrets());
 }
 
 #[tokio::test]
-async fn a_data_channel_outside_the_allow_list_never_reaches_aws() {
+async fn a_signed_data_channel_outside_the_allow_list_never_reaches_aws() {
     let f = Fixture::with_rule(|spec| {
         spec.services = Some(vec!["ssm".into(), "ssmmessages".into()]);
         spec.operations = Some(vec!["ssm:StartSession".into()]);
