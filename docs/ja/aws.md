@@ -237,8 +237,8 @@ exec "$real_aws" "$@"
 
 ## Session Manager（SSM）
 
-`aws ssm start-session` はプロキシ経由で動く。ポートフォワード（`AWS-StartPortForwardingSession`、`AWS-StartPortForwardingSessionToRemoteHost`）も同じ。`aws` コマンドが `ssm:StartSession` を呼び、続いて `session-manager-plugin` が `ssmmessages.<リージョン>.amazonaws.com` への WebSocket を、持っているアクセスキーで署名して開く（バージョン 1.2.764.0 以降。それより前は署名せずに送り、そのままプロキシを通る）。プロキシはこの要求を、操作 `ssmmessages:OpenDataChannel` として他の要求と同じく署名し直し、そのあとの WebSocket は中身を見ずに中継する。
+`aws ssm start-session` はプロキシ経由で動く。ポートフォワード（`AWS-StartPortForwardingSession`、`AWS-StartPortForwardingSessionToRemoteHost`）も同じ。`aws` コマンドが `ssm:StartSession` を呼び、続いて `session-manager-plugin` が `ssmmessages.<リージョン>.amazonaws.com` への WebSocket を、持っているアクセスキーで署名して開く（バージョン 1.2.688.0 と 1.2.764.0 以降。ほかのバージョンは署名せずに送り、そのままプロキシを通る）。プロキシはこの要求を、操作 `ssmmessages:OpenDataChannel` として他の要求と同じく署名し直し、そのあとの WebSocket は中身を見ずに中継する。
 
-- `services` を書くなら `ssm` と `ssmmessages` の両方を挙げる。`operations` を書くなら `ssm:StartSession`、`ssm:TerminateSession`、`ssmmessages:OpenDataChannel` を、再接続するなら `ssm:ResumeSession` も足す。`limits` はデータチャネルを開くたびに数え、開いたままのものは `concurrent` に数えない。プロキシが WebSocket を拒否すると、`session-manager-plugin` は `Starting session with SessionId` のあと何も表示せずに再試行を続ける。拒否は `credshim-svc tail` に出る。
+- `services` を書くなら `ssm` と `ssmmessages` の両方を挙げる。`operations` を書くなら `ssm:StartSession`、`ssm:TerminateSession`、`ssmmessages:OpenDataChannel` を、再接続するなら `ssm:ResumeSession` も足す。`limits` はデータチャネルを開くたびに数え、開いたままのものは `concurrent` に数えない。プロキシが WebSocket を拒否すると、`session-manager-plugin` は `Starting session with SessionId` のあと、バージョンによって再試行を続けるかエラーで止まる。拒否は `credshim-svc tail` に出る。
 - `ssm:StartSession` と `ssm:ResumeSession` の応答にはセッショントークンが入る。持っている者は、セッションが終了するか時間切れになるまで、プロキシを通さず署名も無しにそのセッションのデータチャネルを開ける。そのため `credshim config check` は、これらを呼べるルールに `!!` を付ける。ロールがセッションを始められるインスタンスとドキュメントは、CredShim が無いときと同じく IAM で絞る。[脅威モデル](threat-model.md#aws-認証情報) を参照。
 - `session-manager-plugin` は Go のプログラムで、macOS では開発用 CA をキーチェーン経由でしか信頼しない（[macOS の Go 製ツール](troubleshooting.md#macos-の-go-製ツール)）。
