@@ -77,10 +77,11 @@ For a header, name it and the text that goes before the value: `inject = { heade
 - `allow_methods`, `allow_paths`, and `limits` apply as in other rules: a request that the rule would sign in but that is outside them gets 403 or 429, even though it carries no credential. With `allow_methods = ["GET", "HEAD"]`, a form `POST` or a CORS preflight (`OPTIONS`) to the host is refused.
 - While the rule is off ([Switches](#switches)), requests pass without the value and are not refused.
 - Only one such rule may cover a host and port.
-- If a response contains the real value, the proxy changes it to `credshim-scrubbed`.
+- If a response contains the real value, the proxy changes it to `credshim-scrubbed`. Values shorter than 8 bytes are not looked for, so a short password that the service echoes reaches the client as it is.
+- If the service answers with `Access-Control-Allow-Origin: *`, any page can read the signed-in response: the browser sent the request without credentials, so it lets every page read it. Check the service's CORS headers before using the rule from a browser.
 - `config check` marks the rule with `!!`.
 
-What it trades: a rule with a dummy works only for whoever holds the dummy. This one works for every request through the proxy to its destination: from every process that uses the proxy, including those of other accounts on the same machine, because the proxy does not check who connects, and from every page open in a browser that uses the proxy, because any page can make the browser send requests to the host. Keep it to what a person needs (`allow_methods = ["GET", "HEAD"]` keeps pages on other sites from submitting forms to it), and use it only for credentials where that is acceptable, such as a shared staging password ([Threat model](threat-model.md)).
+What it trades: a rule with a dummy works only for whoever holds the dummy. This one works for every request through the proxy to its destination: from every process that uses the proxy, including those of other accounts on the same machine, because the proxy does not check who connects, and from every page open in a browser that uses the proxy, because any page can make the browser send requests to the host. Keep it to what a person needs (`allow_methods = ["GET", "HEAD"]` keeps pages on other sites from submitting `POST` forms to it, but any page can still make the browser send a `GET`, so allow only paths where a `GET` changes nothing), and use it only for credentials where that is acceptable, such as a shared staging password ([Threat model](threat-model.md)).
 
 ### Using it from a browser
 

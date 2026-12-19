@@ -306,6 +306,18 @@ fn rules_that_cannot_attach_are_rejected() {
         );
     }
 
+    for header in ["keep-alive", "proxy-connection", "accept-encoding"] {
+        let mut dropped = api();
+        dropped.inject.header = Some(header.to_string());
+        assert_eq!(
+            rejected(dropped),
+            RuleError::InvalidHeader {
+                rule: "api".to_string(),
+                header: header.to_string(),
+            }
+        );
+    }
+
     let mut bad_prefix = api();
     bad_prefix.inject.prefix = Some("Bearer\r\n".to_string());
     assert_eq!(
