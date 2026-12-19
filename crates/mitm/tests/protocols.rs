@@ -65,12 +65,13 @@ impl Setup {
             env: None,
             extra_hosts: Vec::new(),
             secret: "api".into(),
-            dummy: DUMMY.into(),
+            dummy: Some(DUMMY.into()),
             inject: InjectSpec {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
             off_by_default: false,
+            without_dummy: false,
         }])
         .unwrap();
         let secret = fake_secret("protocols");

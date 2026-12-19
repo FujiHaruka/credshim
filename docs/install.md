@@ -119,7 +119,7 @@ SDKs work as is.
 
 `credshim dashboard` opens a page that shows what CredShim refused and why, the audit log, and the rules ([Dashboard](dashboard.md)).
 
-You can put `. /etc/credshim/env` in your shell config (`~/.zshrc` or similar). Traffic that carries no dummy passes through the proxy unchanged, so loading it in any shell does no harm.
+You can put `. /etc/credshim/env` in your shell config (`~/.zshrc` or similar). Traffic that carries no dummy passes through the proxy unchanged, so loading it in any shell does no harm. The exception is a rule that attaches its secret without a dummy ([Attaching without a dummy](configuration.md#attaching-without-a-dummy)): every shell that loads it reaches that rule's host signed in.
 
 `/etc/credshim/env` (the same as the output of `credshim env`) sets these environment variables.
 

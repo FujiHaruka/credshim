@@ -162,10 +162,14 @@ enum UpgradeError {
 
 fn inject(
     target: &VerifiedTarget,
+    ingress: Ingress,
     injector: &Injector,
     parts: &mut http::request::Parts,
 ) -> Result<Verdict, InjectError> {
-    injector.apply(target.destination(), parts)
+    match ingress {
+        Ingress::Connect => injector.apply(target.destination(), parts),
+        Ingress::BaseUrl => injector.apply_without_attaching(target.destination(), parts),
+    }
 }
 
 pub(crate) struct Services {
@@ -411,7 +415,7 @@ impl Session {
             }
         }
         let mut permit = None;
-        let outcome = match inject(target, &services.injector, &mut parts) {
+        let outcome = match inject(target, self.ingress, &services.injector, &mut parts) {
             Ok(Verdict::Pass) => Outcome::Pass,
             Ok(Verdict::Injected(rules)) => match services.injector.admit(&rules) {
                 Ok(held) => {

@@ -176,7 +176,7 @@ fn rule(name: &str, dummy: &str, off_by_default: bool) -> RuleSpec {
         port: None,
         path_prefix: None,
         secret: name.to_string(),
-        dummy: dummy.to_string(),
+        dummy: Some(dummy.to_string()),
         inject: InjectSpec {
             header: Some("authorization".to_string()),
             ..InjectSpec::default()
@@ -187,6 +187,7 @@ fn rule(name: &str, dummy: &str, off_by_default: bool) -> RuleSpec {
         base_url_prefix: None,
         env: None,
         off_by_default,
+        without_dummy: false,
     }
 }
 

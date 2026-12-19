@@ -51,12 +51,13 @@ impl Setup {
             env: None,
             extra_hosts: Vec::new(),
             secret: "openai".into(),
-            dummy: DUMMY.into(),
+            dummy: Some(DUMMY.into()),
             inject: InjectSpec {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
             off_by_default: false,
+            without_dummy: false,
         }])
         .unwrap();
         let secret = fake_secret("guide");
@@ -238,12 +239,13 @@ async fn a_dummy_over_plain_http_is_refused_with_the_reason() {
         env: None,
         extra_hosts: Vec::new(),
         secret: "openai".into(),
-        dummy: DUMMY.into(),
+        dummy: Some(DUMMY.into()),
         inject: InjectSpec {
             header: Some("authorization".into()),
             ..InjectSpec::default()
         },
         off_by_default: false,
+        without_dummy: false,
     }])
     .unwrap();
     let mut secrets = Secrets::new();

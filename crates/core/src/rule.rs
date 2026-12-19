@@ -22,7 +22,7 @@ pub struct RuleSpec {
     pub port: Option<u16>,
     pub path_prefix: Option<String>,
     pub secret: String,
-    pub dummy: String,
+    pub dummy: Option<String>,
     pub inject: InjectSpec,
     pub allow_methods: Option<Vec<String>>,
     pub allow_paths: Option<Vec<String>>,
@@ -32,6 +32,8 @@ pub struct RuleSpec {
     pub env: Option<String>,
     #[serde(default)]
     pub off_by_default: bool,
+    #[serde(default)]
+    pub without_dummy: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -41,6 +43,23 @@ pub struct InjectSpec {
     pub query: Option<String>,
     #[serde(default)]
     pub basic: bool,
+    pub user: Option<String>,
+    pub prefix: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Attach {
+    Header { name: HeaderName, prefix: String },
+    Basic { user: String },
+}
+
+impl Attach {
+    pub fn is_absent_from(&self, headers: &http::HeaderMap) -> bool {
+        match self {
+            Attach::Header { name, .. } => !headers.contains_key(name),
+            Attach::Basic { .. } => !headers.contains_key(header::AUTHORIZATION),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,11 +86,12 @@ pub enum SecretRef {
 #[derive(Clone, Debug)]
 pub struct Rule {
     name: String,
-    dummy: String,
+    dummy: Option<String>,
     secret: SecretRef,
     bindings: Vec<Binding>,
     policy: Policy,
     switch: Switch,
+    attach: Option<Attach>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +146,32 @@ pub enum RuleError {
     Unbound(String),
     #[error("rule {rule:?}: {source}")]
     InvalidPolicy { rule: String, source: PolicyError },
+    #[error("rule {0:?}: dummy is required unless the rule sets without_dummy = true")]
+    MissingDummy(String),
+    #[error("rule {0:?}: env names the variable that carries the dummy, and the rule has no dummy")]
+    EnvWithoutDummy(String),
+    #[error(
+        "rule {0:?}: without_dummy needs inject to name exactly one of header or basic (a query parameter cannot be attached)"
+    )]
+    AttachLocation(String),
+    #[error(
+        "rule {0:?}: inject.user and inject.prefix apply only with without_dummy = true, user to basic and prefix to header"
+    )]
+    AttachFormatUnused(String),
+    #[error(
+        "rule {0:?}: without_dummy with basic needs inject.user, the user name sent with the secret"
+    )]
+    MissingBasicUser(String),
+    #[error("rule {0:?}: inject.user must not contain ':' or control characters")]
+    InvalidBasicUser(String),
+    #[error("rule {0:?}: inject.prefix must be printable ASCII")]
+    InvalidAttachPrefix(String),
+    #[error(
+        "rule {0:?}: without_dummy cannot be combined with base_url_prefix, because any page in a browser can reach the base URL listener"
+    )]
+    AttachWithBaseUrl(String),
+    #[error("rules {0:?} and {1:?} both attach without a dummy to {2}")]
+    OverlappingAttach(String, String, String),
 }
 
 impl Binding {
@@ -184,6 +230,15 @@ impl Rule {
         secret: SecretRef,
         bindings: Vec<Binding>,
     ) -> Result<Self, RuleError> {
+        Self::checked(name, Some(dummy), secret, bindings)
+    }
+
+    fn checked(
+        name: String,
+        dummy: Option<String>,
+        secret: SecretRef,
+        bindings: Vec<Binding>,
+    ) -> Result<Self, RuleError> {
         if !is_identifier(&name) {
             return Err(RuleError::InvalidName(name));
         }
@@ -195,14 +250,16 @@ impl Rule {
                 secret: secret.clone(),
             });
         }
-        if !is_valid_dummy(&dummy) {
-            return Err(RuleError::InvalidDummy(name));
-        }
-        if dummy::ISSUED_PREFIXES
-            .iter()
-            .any(|prefix| dummy.contains(prefix))
-        {
-            return Err(RuleError::ReservedDummy(name));
+        if let Some(dummy) = &dummy {
+            if !is_valid_dummy(dummy) {
+                return Err(RuleError::InvalidDummy(name));
+            }
+            if dummy::ISSUED_PREFIXES
+                .iter()
+                .any(|prefix| dummy.contains(prefix))
+            {
+                return Err(RuleError::ReservedDummy(name));
+            }
         }
         if bindings.is_empty() {
             return Err(RuleError::Unbound(name));
@@ -217,6 +274,7 @@ impl Rule {
             secret,
             bindings,
             policy: Policy::default(),
+            attach: None,
         })
     }
 
@@ -242,10 +300,11 @@ impl Rule {
                 off_by_default: false,
             },
             name,
-            dummy,
+            dummy: Some(dummy),
             secret: SecretRef::Inline(secret),
             bindings,
             policy: Policy::default(),
+            attach: None,
         }
     }
 
@@ -262,13 +321,24 @@ impl Rule {
             allow_methods,
             allow_paths,
             limits,
-            base_url_prefix: _,
-            env: _,
+            base_url_prefix,
+            env,
             off_by_default,
+            without_dummy,
         } = spec;
         if !is_identifier(&name) {
             return Err(RuleError::InvalidName(name));
         }
+        if dummy.is_none() && !without_dummy {
+            return Err(RuleError::MissingDummy(name));
+        }
+        if dummy.is_none() && env.is_some() {
+            return Err(RuleError::EnvWithoutDummy(name));
+        }
+        if without_dummy && base_url_prefix.is_some() {
+            return Err(RuleError::AttachWithBaseUrl(name));
+        }
+        let attach = attachment(&name, &inject, without_dummy)?;
         let locations = locations(&name, inject)?;
         let bindings = std::iter::once(&host)
             .chain(&extra_hosts)
@@ -302,17 +372,23 @@ impl Rule {
             name: name.clone(),
             off_by_default,
         };
-        Ok(Self::new(name, dummy, SecretRef::Named(secret), bindings)?
+        let mut rule = Self::checked(name, dummy, SecretRef::Named(secret), bindings)?
             .with_policy(policy)
-            .with_switch(switch))
+            .with_switch(switch);
+        rule.attach = attach;
+        Ok(rule)
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn dummy(&self) -> &str {
-        &self.dummy
+    pub fn dummy(&self) -> Option<&str> {
+        self.dummy.as_deref()
+    }
+
+    pub fn attach(&self) -> Option<&Attach> {
+        self.attach.as_ref()
     }
 
     pub fn secret(&self) -> &SecretRef {
@@ -352,15 +428,77 @@ pub(crate) fn validate(rules: Vec<Rule>) -> Result<Vec<Rule>, RuleError> {
     }
     for (i, a) in rules.iter().enumerate() {
         for b in &rules[i + 1..] {
-            if a.dummy.contains(&b.dummy) || b.dummy.contains(&a.dummy) {
+            if let (Some(x), Some(y)) = (&a.dummy, &b.dummy)
+                && (x.contains(y.as_str()) || y.contains(x.as_str()))
+            {
                 return Err(RuleError::OverlappingDummies(
                     a.name.clone(),
                     b.name.clone(),
                 ));
             }
+            if a.attach.is_some()
+                && b.attach.is_some()
+                && let Some(shared) = a.bindings.iter().find(|x| {
+                    b.bindings
+                        .iter()
+                        .any(|y| x.host == y.host && x.port == y.port)
+                })
+            {
+                return Err(RuleError::OverlappingAttach(
+                    a.name.clone(),
+                    b.name.clone(),
+                    format!("{}:{}", shared.host, shared.port),
+                ));
+            }
         }
     }
     Ok(rules)
+}
+
+fn attachment(
+    rule: &str,
+    inject: &InjectSpec,
+    without_dummy: bool,
+) -> Result<Option<Attach>, RuleError> {
+    if !without_dummy {
+        if inject.user.is_some() || inject.prefix.is_some() {
+            return Err(RuleError::AttachFormatUnused(rule.to_string()));
+        }
+        return Ok(None);
+    }
+    match (&inject.header, inject.basic, &inject.query) {
+        (Some(header), false, None) => {
+            if inject.user.is_some() {
+                return Err(RuleError::AttachFormatUnused(rule.to_string()));
+            }
+            let prefix = inject.prefix.clone().unwrap_or_default();
+            if !prefix.bytes().all(|b| b == b' ' || b.is_ascii_graphic()) {
+                return Err(RuleError::InvalidAttachPrefix(rule.to_string()));
+            }
+            let name = HeaderName::from_bytes(header.as_bytes())
+                .ok()
+                .filter(|name| !is_forbidden_header(name))
+                .ok_or_else(|| RuleError::InvalidHeader {
+                    rule: rule.to_string(),
+                    header: header.clone(),
+                })?;
+            Ok(Some(Attach::Header { name, prefix }))
+        }
+        (None, true, None) => {
+            if inject.prefix.is_some() {
+                return Err(RuleError::AttachFormatUnused(rule.to_string()));
+            }
+            let user = inject
+                .user
+                .clone()
+                .ok_or_else(|| RuleError::MissingBasicUser(rule.to_string()))?;
+            if user.contains(':') || user.chars().any(char::is_control) {
+                return Err(RuleError::InvalidBasicUser(rule.to_string()));
+            }
+            Ok(Some(Attach::Basic { user }))
+        }
+        _ => Err(RuleError::AttachLocation(rule.to_string())),
+    }
 }
 
 fn locations(rule: &str, inject: InjectSpec) -> Result<Vec<Location>, RuleError> {
@@ -400,6 +538,8 @@ fn is_forbidden_header(header: &HeaderName) -> bool {
         header::TE,
         header::TRAILER,
         header::PROXY_AUTHORIZATION,
+        HeaderName::from_static("keep-alive"),
+        HeaderName::from_static("proxy-connection"),
     ]
     .contains(header)
 }

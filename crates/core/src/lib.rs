@@ -16,10 +16,10 @@ pub use inject::{
 };
 pub use policy::{Limiter, Limits, OverLimit, Permit, Policy, PolicyError};
 pub use rule::{
-    Binding, BindingError, DEFAULT_PORT, InjectSpec, Location, Rule, RuleError, RuleSpec,
+    Attach, Binding, BindingError, DEFAULT_PORT, InjectSpec, Location, Rule, RuleError, RuleSpec,
     SecretRef, Switch,
 };
-pub use rules::{Decision, Destination, Edit, RuleSet};
+pub use rules::{Action, Decision, Destination, Edit, RuleSet};
 pub use scan::{appears_in, decode_basic};
 pub use scrub::{ScrubStream, Scrubber};
 pub use switch::{State, Status, SwitchError, Switches};

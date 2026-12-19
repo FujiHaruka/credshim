@@ -406,11 +406,11 @@ impl Config {
     fn check_aws_keys(&self) -> anyhow::Result<()> {
         let (_, aws) = self.aws_rules()?;
         for key in &aws {
-            if let Some(rule) = self
-                .rules
-                .iter()
-                .find(|rule| credshim_aws::rule::overlaps(&rule.dummy, key.dummy()))
-            {
+            if let Some(rule) = self.rules.iter().find(|rule| {
+                rule.dummy
+                    .as_deref()
+                    .is_some_and(|dummy| credshim_aws::rule::overlaps(dummy, key.dummy()))
+            }) {
                 anyhow::bail!(
                     "aws_key {:?} and rule {:?} have dummies where one contains the other",
                     key.name(),
