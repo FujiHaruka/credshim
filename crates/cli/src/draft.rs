@@ -186,6 +186,19 @@ pub fn policy_entries(config: &Config, marks: &Marks) -> Vec<PolicyEntry> {
             listed(rule.allow_paths.as_deref()),
             limits(&rule.limits)
         );
+        let path = rule.inject.path.as_deref().unwrap_or_default();
+        if let Some(field) = &rule.inject.form {
+            let _ = writeln!(
+                out,
+                "      replaced only as the whole value of form field {field:?} in a POST to {path} (application/x-www-form-urlencoded)"
+            );
+        }
+        if let Some(pointer) = &rule.inject.json {
+            let _ = writeln!(
+                out,
+                "      replaced only as the whole value of JSON field {pointer:?} in a POST to {path} (application/json)"
+            );
+        }
         if rule.without_dummy {
             let _ = writeln!(
                 out,

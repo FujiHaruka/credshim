@@ -116,6 +116,14 @@ impl Policy {
     }
 }
 
+pub(crate) fn overrides_method(uri: &Uri, headers: &HeaderMap) -> bool {
+    requested_methods(&Method::GET, uri, headers).count() > 1
+}
+
+pub(crate) fn is_method_override_param(name: &[u8]) -> bool {
+    name == METHOD_OVERRIDE_PARAM.as_bytes()
+}
+
 fn requested_methods<'a>(
     method: &Method,
     uri: &'a Uri,

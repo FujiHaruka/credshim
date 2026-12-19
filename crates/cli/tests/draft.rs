@@ -304,6 +304,28 @@ async fn a_rule_that_attaches_without_a_dummy_is_marked() {
 }
 
 #[tokio::test]
+async fn a_sign_in_rule_lists_its_field_and_path() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[rule]]\nname = \"login\"\nhost = \"staging.example.com\"\nsecret = \"login\"\ndummy = \"credshim-staging-login-0123456789abcdef\"\ninject = { form = \"user[password]\", path = \"/users/sign_in\" }\n\n[[rule]]\nname = \"api-login\"\nhost = \"app.example.com\"\nsecret = \"login\"\ndummy = \"credshim-app-login-0123456789abcdef\"\ninject = { json = \"/password\", path = \"/api/sign_in\" }\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("      methods: all; paths: all; limits: none\n      replaced only as the whole value of form field \"user[password]\" in a POST to /users/sign_in (application/x-www-form-urlencoded)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("      replaced only as the whole value of JSON field \"/password\" in a POST to /api/sign_in (application/json)\n"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
 async fn a_rule_without_a_dummy_must_say_it_attaches_without_one() {
     let home = tempfile::tempdir().unwrap();
     let draft = write_draft(

@@ -1,4 +1,5 @@
 pub mod base_url;
+mod body;
 pub mod dummy;
 pub mod inject;
 pub mod policy;
@@ -12,7 +13,8 @@ pub const AUDIT_TARGET: &str = "credshim::audit";
 
 pub use base_url::{BaseUrlError, BaseUrls, Resolved};
 pub use inject::{
-    InjectError, Injector, InjectorError, ScrubSource, Secrets, TokenResolver, Verdict,
+    BodyVerdict, InjectError, Injector, InjectorError, MAX_SIGN_IN_BODY, ScrubSource, Secrets,
+    TokenResolver, Verdict,
 };
 pub use policy::{Limiter, Limits, OverLimit, Permit, Policy, PolicyError};
 pub use rule::{

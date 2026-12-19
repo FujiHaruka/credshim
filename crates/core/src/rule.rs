@@ -45,6 +45,9 @@ pub struct InjectSpec {
     pub basic: bool,
     pub user: Option<String>,
     pub prefix: Option<String>,
+    pub form: Option<String>,
+    pub json: Option<String>,
+    pub path: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +70,17 @@ pub enum Location {
     Header(HeaderName),
     BasicAuth,
     Query(String),
+    Form { path: String, field: String },
+    Json { path: String, pointer: String },
+}
+
+impl Location {
+    pub fn body_path(&self) -> Option<&str> {
+        match self {
+            Location::Form { path, .. } | Location::Json { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +186,20 @@ pub enum RuleError {
     AttachWithBaseUrl(String),
     #[error("rules {0:?} and {1:?} both attach without a dummy to {2}")]
     OverlappingAttach(String, String, String),
+    #[error(
+        "rule {0:?}: inject.form or inject.json needs inject.path, the exact path the sign-in form is sent to, and cannot be combined with each other, header, basic or query"
+    )]
+    BodyLocation(String),
+    #[error(
+        "rule {rule:?}: inject.path {path:?} must start with '/', use only printable ASCII without spaces, and contain no dot segments, '%', '?', '#' or '\\'"
+    )]
+    InvalidBodyPath { rule: String, path: String },
+    #[error("rule {0:?}: inject.form must name a field, without control characters")]
+    InvalidFormField(String),
+    #[error(
+        "rule {0:?}: inject.json must be a JSON pointer to a field, such as \"/user/password\""
+    )]
+    InvalidJsonPointer(String),
 }
 
 impl Binding {
@@ -502,6 +530,9 @@ fn attachment(
 }
 
 fn locations(rule: &str, inject: InjectSpec) -> Result<Vec<Location>, RuleError> {
+    if let Some(location) = body_location(rule, &inject)? {
+        return Ok(vec![location]);
+    }
     let mut locations = Vec::new();
     if let Some(name) = inject.header {
         let header = HeaderName::from_bytes(name.as_bytes())
@@ -526,6 +557,44 @@ fn locations(rule: &str, inject: InjectSpec) -> Result<Vec<Location>, RuleError>
         return Err(RuleError::NoLocation(rule.to_string()));
     }
     Ok(locations)
+}
+
+fn body_location(rule: &str, inject: &InjectSpec) -> Result<Option<Location>, RuleError> {
+    let misplaced = || RuleError::BodyLocation(rule.to_string());
+    if inject.form.is_none() && inject.json.is_none() {
+        return match inject.path {
+            Some(_) => Err(misplaced()),
+            None => Ok(None),
+        };
+    }
+    if (inject.form.is_some() && inject.json.is_some())
+        || inject.header.is_some()
+        || inject.basic
+        || inject.query.is_some()
+    {
+        return Err(misplaced());
+    }
+    let path = inject.path.clone().ok_or_else(misplaced)?;
+    if !is_clean_path_prefix(&path) {
+        return Err(RuleError::InvalidBodyPath {
+            rule: rule.to_string(),
+            path,
+        });
+    }
+    if let Some(field) = &inject.form {
+        if field.is_empty() || field.chars().any(char::is_control) {
+            return Err(RuleError::InvalidFormField(rule.to_string()));
+        }
+        return Ok(Some(Location::Form {
+            path,
+            field: field.clone(),
+        }));
+    }
+    let pointer = inject.json.clone().unwrap_or_default();
+    if pointer.len() < 2 || !pointer.starts_with('/') || pointer.chars().any(char::is_control) {
+        return Err(RuleError::InvalidJsonPointer(rule.to_string()));
+    }
+    Ok(Some(Location::Json { path, pointer }))
 }
 
 fn is_forbidden_header(header: &HeaderName) -> bool {

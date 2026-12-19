@@ -15,12 +15,15 @@ http.workspace = true
 percent-encoding.workspace = true
 secrecy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+form_urlencoded = "1"
 serde.workspace = true
+serde_json.workspace = true
 toml.workspace = true
 
 [lints]
