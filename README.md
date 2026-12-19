@@ -114,7 +114,7 @@ set -a; . /etc/credshim/keys.env; set +a         # dummy keys
 
 Load the dummy keys only in the shell that starts the agent, not in your shell config. A variable already in the shell wins over a project's .env, so a different key written there silently stops being used. For per-project ways, see [Giving the dummy keys to a project](docs/install.md#giving-the-dummy-keys-to-a-project).
 
-If the agent itself calls a destination that has a rule (for example, `api.anthropic.com` with the dummy `ANTHROPIC_API_KEY`), these variables also make it trust the development CA. Traffic that contains no dummy is relayed as is.
+If the agent itself calls a destination that has a rule (for example, `api.anthropic.com` with the dummy `ANTHROPIC_API_KEY`), these variables also make it trust the development CA. Traffic that contains no dummy is relayed as is, except to a host whose rule attaches its secret without a dummy ([Attaching without a dummy](docs/configuration.md#attaching-without-a-dummy)).
 
 When a request fails, CredShim's response says why and which command shows more. [Coding agents](docs/agents.md) explains how an agent reads it, and has a note to put in `AGENTS.md` or `CLAUDE.md`. `credshim docs` prints these docs for the installed version.
 
