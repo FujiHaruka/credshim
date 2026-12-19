@@ -17,7 +17,9 @@ use tokio_rustls::LazyConfigAcceptor;
 
 use credshim_aws::refusal::Format;
 use credshim_aws::{AssumeAnswer, Aws, CredentialError, Decision, Reason};
-use credshim_core::{Destination, InjectError, Injector, Permit, Verdict};
+use credshim_core::{
+    BodyVerdict, Destination, InjectError, Injector, MAX_SIGN_IN_BODY, Permit, Verdict,
+};
 use credshim_oauth::{Exchange, OAuth};
 
 use crate::audit::{self, AwsLabels, Outcome};
@@ -499,6 +501,13 @@ impl Session {
             let (outcome, response) = self.exchange(services, exchange, parts, body).await;
             return Relayed::new(outcome, response, None);
         }
+        let (outcome, body, sign_in_permit) = match self
+            .through_sign_in(services, &mut parts, body, outcome)
+            .await
+        {
+            Ok(forward) => forward,
+            Err(refused) => return *refused,
+        };
         let (outcome, body, aws, aws_permit) = match &services.aws {
             Some(aws) => match self
                 .through_aws(services, aws, &mut parts, body, outcome)
@@ -507,7 +516,7 @@ impl Session {
                 Ok(forward) => forward,
                 Err(refused) => return *refused,
             },
-            None => (outcome, body.boxed(), None, None),
+            None => (outcome, body, None, None),
         };
         if services.scrub {
             parts.headers.insert(
@@ -521,11 +530,157 @@ impl Session {
             None => self.forward(parts, body).await,
         };
         let response = self.scrubbed(services, &method, response);
-        let response = match (permit, aws_permit) {
-            (None, None) => response,
+        let response = match (permit, aws_permit, sign_in_permit) {
+            (None, None, None) => response,
             held => response.map(|body| Holding { body, _guard: held }.boxed()),
         };
         Relayed::new(outcome, response, aws)
+    }
+
+    async fn through_sign_in(
+        &self,
+        services: &Services,
+        parts: &mut http::request::Parts,
+        body: Incoming,
+        outcome: Outcome,
+    ) -> Result<(Outcome, ProxyBody, Option<Permit>), Box<Relayed>> {
+        let target = &self.target;
+        let injector = &services.injector;
+        let Some(rule) = injector
+            .sign_in_rule(target.destination(), parts)
+            .map(str::to_string)
+        else {
+            return Ok((outcome, body.boxed(), None));
+        };
+        let too_large = || {
+            tracing::warn!(%rule, host = %target.host, limit = MAX_SIGN_IN_BODY, "sign-in request body exceeds the limit");
+            Box::new(Relayed::new(
+                Outcome::Denied(rule.clone()),
+                refuse(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    Topic::Deny,
+                    format!(
+                        "the body of a sign-in request for rule \"{rule}\" is larger than {MAX_SIGN_IN_BODY} bytes"
+                    ),
+                ),
+                None,
+            ))
+        };
+        let declared = parts
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<usize>().ok());
+        if declared.is_some_and(|declared| declared > MAX_SIGN_IN_BODY) {
+            return Err(too_large());
+        }
+        let sent = match Limited::new(body, MAX_SIGN_IN_BODY).collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => {
+                return Err(too_large());
+            }
+            Err(err) => {
+                tracing::debug!(host = %target.host, error = %err, "could not read the sign-in request body");
+                return Err(Box::new(Relayed::new(
+                    Outcome::Rejected,
+                    refuse(
+                        StatusCode::BAD_REQUEST,
+                        Topic::Rejected,
+                        format!("could not read the sign-in request body: {err}"),
+                    ),
+                    None,
+                )));
+            }
+        };
+        let verdict = injector.apply_to_body(target.destination(), parts, &sent);
+        let (outcome, forwarded, permit) = match verdict {
+            Ok(BodyVerdict::Untouched) => (outcome, sent, None),
+            Ok(BodyVerdict::Replaced { rules, body }) => {
+                let permit = match injector.admit(&rules) {
+                    Ok(permit) => permit,
+                    Err(over) => {
+                        tracing::warn!(rule = %over.rule, limit = over.limit, host = %target.host, port = target.port, "request exceeds a rule's limits");
+                        let response = over_limit(&over, None);
+                        return Err(Box::new(Relayed::new(
+                            Outcome::Limited(over.rule),
+                            response,
+                            None,
+                        )));
+                    }
+                };
+                let outcome = match outcome {
+                    Outcome::Injected(mut applied) => {
+                        for rule in rules {
+                            if !applied.contains(&rule) {
+                                applied.push(rule);
+                            }
+                        }
+                        Outcome::Injected(applied)
+                    }
+                    _ => Outcome::Injected(rules),
+                };
+                (outcome, bytes::Bytes::copy_from_slice(&body), Some(permit))
+            }
+            Ok(BodyVerdict::Misplaced(rule)) => {
+                tracing::warn!(%rule, host = %target.host, port = target.port, "dummy of a sign-in rule is outside its field");
+                let response = refuse(
+                    StatusCode::FORBIDDEN,
+                    Topic::Deny,
+                    format!(
+                        "the dummy of rule \"{rule}\" must be the whole value of the rule's sign-in field, once, and appear nowhere else in the body"
+                    ),
+                );
+                return Err(Box::new(Relayed::new(
+                    Outcome::Denied(rule),
+                    response,
+                    None,
+                )));
+            }
+            Ok(BodyVerdict::Off { rule, switch }) => {
+                tracing::warn!(%rule, host = %target.host, port = target.port, "dummy credential of a rule that is switched off");
+                let why = self.live.guide().switched_off("rule", &rule, &switch);
+                let response = refuse(StatusCode::FORBIDDEN, Topic::Off, why);
+                return Err(Box::new(Relayed::new(Outcome::Off(rule), response, None)));
+            }
+            Ok(BodyVerdict::NotAllowed(rule)) => {
+                tracing::warn!(%rule, host = %target.host, port = target.port, method = %parts.method, path = parts.uri.path(), "sign-in request is outside the rule's allow list or overrides its method");
+                let response = refuse(
+                    StatusCode::FORBIDDEN,
+                    Topic::NotAllowed,
+                    format!(
+                        "{} {} is outside the allow_methods or allow_paths of rule \"{rule}\", or asks for another method",
+                        parts.method,
+                        parts.uri.path()
+                    ),
+                );
+                return Err(Box::new(Relayed::new(
+                    Outcome::NotAllowed(rule),
+                    response,
+                    None,
+                )));
+            }
+            Err(err) => {
+                tracing::error!(rule = %err.rule, "credential injection failed");
+                let response = refuse(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Topic::Error,
+                    format!(
+                        "the secret of rule \"{}\" could not be put into the request (is it registered and non-empty?)",
+                        err.rule
+                    ),
+                );
+                return Err(Box::new(Relayed::new(
+                    Outcome::Failed(err.rule),
+                    response,
+                    None,
+                )));
+            }
+        };
+        parts.headers.remove(header::TRANSFER_ENCODING);
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(forwarded.len()));
+        Ok((outcome, full(forwarded), permit))
     }
 
     async fn reserve_buffer(
@@ -555,7 +710,7 @@ impl Session {
         services: &Services,
         aws: &Aws,
         parts: &mut http::request::Parts,
-        body: Incoming,
+        body: ProxyBody,
         outcome: Outcome,
     ) -> Result<(Outcome, ProxyBody, Option<AwsLabels>, Option<Permit>), Box<Relayed>> {
         let target = &self.target;
@@ -626,7 +781,7 @@ impl Session {
                 }
             }
         } else {
-            (None, body.boxed())
+            (None, body)
         };
         let aws_host = credshim_aws::is_aws_host(&target.host);
         match aws.decide(&target.host, parts, buffered.as_deref()) {

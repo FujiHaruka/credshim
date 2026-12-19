@@ -36,6 +36,10 @@ CredShim の失敗は、どれも詳しく見る方法を示す。CredShim が�
 
 `credshim add` は実行しない。`review`・`secret set`・`aws sso login` に値をパイプで渡したり、端末を偽装したりもしない。これらは人から本物のキーを受け取るもの。
 
+CredShim が持っていないキーが作業に要るときは、パスワードマネージャー（`op read`、`op item get --reveal` など）やほかの場所から本物の値を読まない。代わりに、CredShim にキーを登録するよう人に頼む。プリセットのある API（`credshim preset` が一覧を出す）なら `credshim add <プリセット>` を人に渡し、それ以外は上の手順でルールを提案する。そのあとはそのダミーを使う。
+
+サインインのルールがあるサイトにサインインするときは、ルールが名指す欄にルールのダミーを入力するか、その欄に入れて送る。欄とパスは `/etc/credshim/policy.txt` のルールに出ている（`credshim docs configuration#signing-in-with-a-form`）。
+
 AWS へのリクエストが `CredShimSsoLoginRequired` で失敗し、メッセージが `credshim aws sso request` を示しているときは、`credshim aws sso request <session> --wait` を実行し、人に「ntfy の通知からスマートフォンでログインを許可して」と伝える。ログインのリンクを自分で人に送ったり、ほかの方法でログインを始めたりはしない（`credshim docs aws#letting-agents-ask-for-a-login`）。
 
 ## エージェントへの指示に入れる文
@@ -57,5 +61,9 @@ AWS へのリクエストが `CredShimSsoLoginRequired` で失敗し、メッセ
 - CredShim のルールは /etc/credshim/policy.txt にある。変えたいときは、下書きを書いて
   `credshim config check <ファイル>` で確かめ、`credshim propose <ファイル>` で提案し、
   表示された `review` のコマンドを私に渡す。
+- パスワードマネージャー（`op read`、`op item get --reveal`）やほかの場所から本物のキーを読まない。
+  CredShim が持っていないキーが要るときは、登録を私に頼む。プリセットなら `credshim add <プリセット>`
+  を私に渡し、それ以外はルールを提案する。
+- サインインのルールがあるサイトには、policy.txt が示す欄にルールのダミーを入れてサインインする。
 - `credshim docs` で、このバージョンの CredShim のドキュメントを読める。
 ```

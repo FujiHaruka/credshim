@@ -11,7 +11,8 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
-use crate::policy::{Limiter, OverLimit, Permit};
+use crate::body::{self, Placement};
+use crate::policy::{self, Limiter, OverLimit, Permit};
 use crate::rule::{Attach, Location, Rule, SecretRef};
 use crate::rules::{self, Action, Decision, Destination, Edit, RuleSet};
 use crate::scan;
@@ -19,6 +20,7 @@ use crate::scrub::Scrubber;
 use crate::switch::Switches;
 
 pub const SCRUBBED_WITHOUT_DUMMY: &str = "credshim-scrubbed";
+pub const MAX_SIGN_IN_BODY: usize = 64 * 1024;
 
 const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -73,6 +75,21 @@ pub enum Verdict {
     Injected(Vec<String>),
     Denied(String),
     Off { rule: String, switch: String },
+    NotAllowed(String),
+}
+
+#[derive(Debug)]
+pub enum BodyVerdict {
+    Untouched,
+    Replaced {
+        rules: Vec<String>,
+        body: Zeroizing<Vec<u8>>,
+    },
+    Misplaced(String),
+    Off {
+        rule: String,
+        switch: String,
+    },
     NotAllowed(String),
 }
 
@@ -308,6 +325,102 @@ impl Injector {
         }
     }
 
+    pub fn sign_in_rule(&self, dest: Destination<'_>, parts: &Parts) -> Option<&str> {
+        self.sign_in_fields(dest, parts)
+            .first()
+            .map(|(rule, _)| rule.name())
+    }
+
+    fn sign_in_fields(&self, dest: Destination<'_>, parts: &Parts) -> Vec<(&Rule, &Location)> {
+        if parts.method != http::Method::POST {
+            return Vec::new();
+        }
+        let path = parts.uri.path();
+        self.rules
+            .rules()
+            .iter()
+            .flat_map(|rule| {
+                rule.bindings()
+                    .iter()
+                    .filter(move |binding| binding.applies_to(dest.host, dest.port, path))
+                    .flat_map(|binding| binding.locations())
+                    .filter(|location| {
+                        location.body_path() == Some(path)
+                            && body::accepts(location, &parts.headers)
+                    })
+                    .map(move |location| (rule, location))
+            })
+            .collect()
+    }
+
+    pub fn apply_to_body(
+        &self,
+        dest: Destination<'_>,
+        parts: &Parts,
+        sent: &[u8],
+    ) -> Result<BodyVerdict, InjectError> {
+        let mut rewritten: Option<Zeroizing<Vec<u8>>> = None;
+        let mut applied: Vec<String> = Vec::new();
+        for (rule, location) in self.sign_in_fields(dest, parts) {
+            let Some(dummy) = rule.dummy() else {
+                continue;
+            };
+            let current = rewritten.as_deref().map_or(sent, Vec::as_slice);
+            let placement = body::place(location, current, dummy);
+            if placement == Placement::Absent {
+                continue;
+            }
+            let name = rule.name().to_string();
+            if placement == Placement::Misplaced {
+                return Ok(BodyVerdict::Misplaced(name));
+            }
+            if !self.is_on(rule.switch()) {
+                return Ok(BodyVerdict::Off {
+                    switch: rule.switch().name.clone(),
+                    rule: name,
+                });
+            }
+            let overrides = matches!(
+                placement,
+                Placement::Form {
+                    overrides_method: true,
+                    ..
+                }
+            );
+            if overrides
+                || policy::overrides_method(&parts.uri, &parts.headers)
+                || !rule
+                    .policy()
+                    .allows(&parts.method, &parts.uri, &parts.headers)
+            {
+                return Ok(BodyVerdict::NotAllowed(name));
+            }
+            let secret = match rule.secret() {
+                SecretRef::Named(secret) => self.secrets.get(secret),
+                SecretRef::Inline(secret) => Some(secret),
+            }
+            .ok_or_else(|| InjectError { rule: name.clone() })?
+            .expose_secret();
+            let replaced = match placement {
+                Placement::Form { index, .. } => replace_in_form(current, index, secret),
+                Placement::Json { at } => replace_in_json(current, at, dummy.len(), secret),
+                Placement::Absent | Placement::Misplaced => None,
+            }
+            .ok_or_else(|| InjectError { rule: name.clone() })?;
+            rewritten = Some(replaced);
+            if !applied.contains(&name) {
+                applied.push(name);
+            }
+        }
+        Ok(match rewritten {
+            Some(body) => BodyVerdict::Replaced {
+                rules: applied,
+                body,
+            },
+            None => BodyVerdict::Untouched,
+        })
+    }
+
     fn substitute(&self, edit: Edit<'_>, parts: &mut Parts) -> Option<()> {
         let rule = edit.rule();
         let secret = match rule.secret() {
@@ -325,6 +438,7 @@ impl Injector {
             Location::Header(name) => replace_in_header(parts, name, dummy.as_bytes(), secret),
             Location::BasicAuth => replace_in_basic(parts, dummy.as_bytes(), secret),
             Location::Query(param) => replace_in_query(parts, param, dummy, secret),
+            Location::Form { .. } | Location::Json { .. } => None,
         }
     }
 }
@@ -441,6 +555,36 @@ fn replace_in_query(parts: &mut Parts, param: &str, dummy: &str, secret: &[u8]) 
     uri.path_and_query = Some(path_and_query);
     parts.uri = http::Uri::from_parts(uri).ok()?;
     Some(())
+}
+
+fn replace_in_form(body: &[u8], index: usize, secret: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() + secret.len() * 3));
+    for (at, raw) in body::form_pairs(body).enumerate() {
+        if at > 0 {
+            out.push(b'&');
+        }
+        if at != index {
+            out.extend_from_slice(raw);
+            continue;
+        }
+        let name = raw.split(|&b| b == b'=').next()?;
+        out.extend_from_slice(name);
+        out.push(b'=');
+        for piece in form_urlencoded::byte_serialize(secret.as_bytes()) {
+            out.extend_from_slice(piece.as_bytes());
+        }
+    }
+    Some(out)
+}
+
+fn replace_in_json(body: &[u8], at: usize, len: usize, secret: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let quoted = Zeroizing::new(serde_json::to_string(secret).ok()?);
+    let escaped = quoted.get(1..quoted.len().checked_sub(1)?)?;
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() + escaped.len()));
+    out.extend_from_slice(body.get(..at)?);
+    out.extend_from_slice(escaped.as_bytes());
+    out.extend_from_slice(body.get(at + len..)?);
+    Some(out)
 }
 
 fn follows_an_escape(value: &str, dummy: &str) -> bool {

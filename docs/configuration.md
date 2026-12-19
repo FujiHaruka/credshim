@@ -37,7 +37,7 @@ sudo $bin service reload
 | `path_prefix` | | Limits the destination to paths under this prefix (with `/v1`, only `/v1/...`) |
 | `secret` | yes | Name in the secret store that holds the real value. Register it with `credshim-svc secret set <name>` |
 | `dummy` | yes, unless `without_dummy` | Dummy given to the app. 24 to 256 characters: letters, digits, `-`, `.`, `_`, and `~`. It must not contain, or be contained in, another rule's dummy |
-| `inject` | yes | Where to look for the dummy and replace it. One or more of `header = "<header name>"` (only the dummy inside the value is replaced, so `Bearer <dummy>` works), `query = "<parameter name>"`, and `basic = true` (Basic authentication). With `without_dummy`, also `user = "<user name>"` for `basic` and `prefix = "<text>"` for `header` ([Attaching without a dummy](#attaching-without-a-dummy)) |
+| `inject` | yes | Where to look for the dummy and replace it. One or more of `header = "<header name>"` (only the dummy inside the value is replaced, so `Bearer <dummy>` works), `query = "<parameter name>"`, and `basic = true` (Basic authentication). With `without_dummy`, also `user = "<user name>"` for `basic` and `prefix = "<text>"` for `header` ([Attaching without a dummy](#attaching-without-a-dummy)). Or, alone, one field in the body of a sign-in form: `form = "<field name>"` or `json = "<JSON pointer>"` with `path = "<exact path>"` ([Signing in with a form](#signing-in-with-a-form)) |
 | `allow_methods` | | Allowed HTTP methods. All if omitted |
 | `allow_paths` | | Allowed paths. Prefix match on path segment boundaries (`/v1/charges` matches `/v1/charges/ch_1` and does not match `/v1/chargesX`). All if omitted |
 | `limits` | | Request count limits: `per_minute`, `per_day`, and `concurrent` (requests in progress at the same time). No limit if omitted |
@@ -103,6 +103,33 @@ Firefox keeps both in a profile: create a profile for this, set Settings → Net
 Chrome and Safari take the proxy from the system settings (Chrome also from `--proxy-pac-url`), which apply to every app of the user, and trust only CAs in the macOS keychain. Trusting the CA there is [step 3 of Go tools on macOS](troubleshooting.md#go-tools-on-macos), with the consequences listed there: every app of the developer user then trusts the development CA.
 
 The browser then gets the page signed in and never asks for a password. If it has credentials of its own stored for the site, it sends them, and the rule leaves the request alone.
+
+### Signing in with a form
+
+A password typed into a sign-in form travels in the request body, where the locations above do not look. A rule with `inject.form` or `inject.json` replaces a dummy there, in one field of one sign-in endpoint, so an agent can sign in to a site from a browser or with `curl` without knowing the password.
+
+```toml
+[[rule]]
+name = "staging-login"
+host = "staging.example.com"
+secret = "staging-login"                                        # the password
+dummy = "credshim-staging-login-0123456789abcdef"
+env = "STAGING_LOGIN_PASSWORD"                                  # so the agent finds the dummy in keys.env
+inject = { form = "user[password]", path = "/users/sign_in" }   # the field and the exact path the form is sent to
+```
+
+For a sign-in that sends JSON, name the field with a JSON pointer: `inject = { json = "/user/password", path = "/api/sign_in" }`.
+
+- The agent types the dummy into the password field, or sends it in that field, and fills in the rest of the form as usual. A browser needs the proxy and the CA ([Using it from a browser](#using-it-from-a-browser)).
+- The proxy reads the body only of a `POST` to exactly `path` at the rule's destination, with `Content-Type` `application/x-www-form-urlencoded` for `form` or `application/json` for `json`, without `Content-Encoding`. It reads at most 64 KiB: a larger body gets 413, and nothing is sent upstream. Every other request streams through unread, so uploads to the same host are not affected.
+- The dummy must be the whole value of the field, the field must appear once, and the dummy must appear nowhere else in the body. Otherwise the response is 403 and nothing is sent upstream. Without this, a site that fills in the form again after a failed sign-in could show the password in, for example, the e-mail field.
+- The real value is encoded for the body: percent-encoded in a form, escaped in JSON. The rest of the body is sent as it was.
+- A request that asks for another method (`X-HTTP-Method-Override` and the like, or `_method` in the query or the form) gets 403. `allow_methods`, `allow_paths`, `limits`, `off_by_default` and the switches apply as in other rules.
+- `form` and `json` cannot be combined with each other, with `header`, `basic` or `query`, or with `without_dummy`. The dummy in a header or the query of a request to the host is not replaced.
+- Sign-ins that need more than a password (a one-time code, a passkey, signing in with another site) do not go through this, and neither does a `multipart/form-data` form.
+- `config check` lists the field and the path under the rule.
+
+What it trades: once signed in, the agent holds the session the site gives back and can do whatever the account can, as with any rule's real permissions. If the site lets a signed-in session change the password without asking for the current one, the agent can set a password of its own. Use an account made for this, with as few permissions as the task needs ([Threat model](threat-model.md)).
 
 ## Applying changes
 
