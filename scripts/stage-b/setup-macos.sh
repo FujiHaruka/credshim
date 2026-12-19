@@ -68,7 +68,9 @@ install -d -m 0755 -o root -g wheel "$public" /Library/CredShim /Library/CredShi
 refuse_writable_ancestors /Library/CredShim/bin
 [[ $binary -ef $bin ]] || install -m 0755 -o root -g wheel "$binary" "$bin"
 
+fresh=
 if [[ ! -e $state/config.toml ]]; then
+  fresh=1
   [[ -n $dev_uid ]] || echo "note: no development user given (--user, or run through sudo); the ssh agent will accept only $user" >&2
   cat > "$tmp/config.toml" <<TOML
 [listen]
@@ -181,11 +183,12 @@ for _ in $(seq 100); do
 done
 launchctl bootstrap system "$plist"
 
+echo "credshim runs as '$user' and listens on 127.0.0.1:8787."
+[[ -n $fresh ]] || exit 0
 cat <<DONE
-credshim runs as '$user' and listens on 127.0.0.1:8787.
 For the development user:
   . $public/env && $bin doctor
   copy the dummy keys a project needs from $public/keys.env into its .env
 Make sure the development user is not an administrator (no sudo), then check isolation as that user:
-  scripts/stage-b/verify.sh
+  $bin verify
 DONE
