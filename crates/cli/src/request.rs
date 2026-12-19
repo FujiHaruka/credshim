@@ -233,53 +233,6 @@ pub async fn keys(socket: &Path) -> anyhow::Result<String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn roundtrip(contents: &str, var: &str, dummy: &str) -> anyhow::Result<String> {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(".env");
-        std::fs::write(&file, contents).unwrap();
-        let (_, line) = read_env_value(&file, var)?;
-        replace_env_value(&file, &line, var, dummy)?;
-        Ok(std::fs::read_to_string(&file).unwrap())
-    }
-
-    #[test]
-    fn only_the_line_of_the_variable_changes_and_keeps_its_quotes() {
-        for (before, after) in [
-            ("A=1\nKEY=real\nB=2\n", "A=1\nKEY=dummy\nB=2\n"),
-            ("KEY='real'\n", "KEY='dummy'\n"),
-            ("export KEY=\"real\"\r\nB=2", "export KEY=\"dummy\"\r\nB=2"),
-            (
-                "KEY_OTHER=x\nKEY = real # comment\n",
-                "KEY_OTHER=x\nKEY=dummy\n",
-            ),
-            ("KEY=real", "KEY=dummy"),
-        ] {
-            assert_eq!(
-                roundtrip(before, "KEY", "dummy").unwrap(),
-                after,
-                "{before:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_missing_empty_or_dummy_value_is_refused() {
-        for (contents, expected) in [
-            ("OTHER=1\n", "has no line that sets KEY"),
-            ("KEY=\n", "KEY in"),
-            ("KEY=''\n", "is empty"),
-            ("KEY=sk-credshim-openai-x\n", "holds a CredShim dummy"),
-        ] {
-            let err = roundtrip(contents, "KEY", "dummy").unwrap_err();
-            assert!(err.to_string().contains(expected), "{err}");
-        }
-    }
-}
-
 pub const SSO_REQUEST_TOPIC: &str = "aws#letting-agents-ask-for-a-login";
 const SSO_POLL: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -367,5 +320,52 @@ fn view_error(answer: ViewAnswer) -> anyhow::Error {
     match answer {
         ViewAnswer::Error { error } => anyhow::anyhow!("{}", printable_lines(&error)),
         other => anyhow::anyhow!("the proxy gave an unexpected answer: {other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(contents: &str, var: &str, dummy: &str) -> anyhow::Result<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".env");
+        std::fs::write(&file, contents).unwrap();
+        let (_, line) = read_env_value(&file, var)?;
+        replace_env_value(&file, &line, var, dummy)?;
+        Ok(std::fs::read_to_string(&file).unwrap())
+    }
+
+    #[test]
+    fn only_the_line_of_the_variable_changes_and_keeps_its_quotes() {
+        for (before, after) in [
+            ("A=1\nKEY=real\nB=2\n", "A=1\nKEY=dummy\nB=2\n"),
+            ("KEY='real'\n", "KEY='dummy'\n"),
+            ("export KEY=\"real\"\r\nB=2", "export KEY=\"dummy\"\r\nB=2"),
+            (
+                "KEY_OTHER=x\nKEY = real # comment\n",
+                "KEY_OTHER=x\nKEY=dummy\n",
+            ),
+            ("KEY=real", "KEY=dummy"),
+        ] {
+            assert_eq!(
+                roundtrip(before, "KEY", "dummy").unwrap(),
+                after,
+                "{before:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_empty_or_dummy_value_is_refused() {
+        for (contents, expected) in [
+            ("OTHER=1\n", "has no line that sets KEY"),
+            ("KEY=\n", "KEY in"),
+            ("KEY=''\n", "is empty"),
+            ("KEY=sk-credshim-openai-x\n", "holds a CredShim dummy"),
+        ] {
+            let err = roundtrip(contents, "KEY", "dummy").unwrap_err();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
     }
 }
