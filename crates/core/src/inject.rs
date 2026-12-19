@@ -12,11 +12,13 @@ use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
 use crate::policy::{Limiter, OverLimit, Permit};
-use crate::rule::{Location, Rule, SecretRef};
-use crate::rules::{self, Decision, Destination, Edit, RuleSet};
+use crate::rule::{Attach, Location, Rule, SecretRef};
+use crate::rules::{self, Action, Decision, Destination, Edit, RuleSet};
 use crate::scan;
 use crate::scrub::Scrubber;
 use crate::switch::Switches;
+
+pub const SCRUBBED_WITHOUT_DUMMY: &str = "credshim-scrubbed";
 
 const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
@@ -225,7 +227,7 @@ impl Injector {
                 SecretRef::Named(name) => self.secrets.get(name)?,
                 SecretRef::Inline(secret) => secret,
             };
-            Some((secret, rule.dummy()))
+            Some((secret, rule.dummy().unwrap_or(SCRUBBED_WITHOUT_DUMMY)))
         });
         let sourced: Vec<_> = self
             .scrub_sources
@@ -262,9 +264,27 @@ impl Injector {
     }
 
     pub fn apply(&self, dest: Destination<'_>, parts: &mut Parts) -> Result<Verdict, InjectError> {
+        self.decide_and_apply(dest, parts, true)
+    }
+
+    pub fn apply_without_attaching(
+        &self,
+        dest: Destination<'_>,
+        parts: &mut Parts,
+    ) -> Result<Verdict, InjectError> {
+        self.decide_and_apply(dest, parts, false)
+    }
+
+    fn decide_and_apply(
+        &self,
+        dest: Destination<'_>,
+        parts: &mut Parts,
+        attach: bool,
+    ) -> Result<Verdict, InjectError> {
         let issued = self.issued_in(parts);
         let is_on = |rule: &Rule| self.is_on(rule.switch());
-        match rules::decide(self.rules.rules().iter().chain(&issued), dest, parts, is_on) {
+        let rules = self.rules.rules().iter().chain(&issued);
+        match rules::decide(rules, dest, parts, is_on, attach) {
             Decision::Pass => Ok(Verdict::Pass),
             Decision::Deny(rule) => Ok(Verdict::Denied(rule.name().to_string())),
             Decision::Off(rule) => Ok(Verdict::Off {
@@ -296,11 +316,15 @@ impl Injector {
         }
         .expose_secret()
         .as_bytes();
-        let dummy = rule.dummy().as_bytes();
-        match edit.location() {
-            Location::Header(name) => replace_in_header(parts, name, dummy, secret),
-            Location::BasicAuth => replace_in_basic(parts, dummy, secret),
-            Location::Query(param) => replace_in_query(parts, param, rule.dummy(), secret),
+        let location = match edit.action() {
+            Action::Attach(how) => return attach(parts, how, secret),
+            Action::Replace(location) => location,
+        };
+        let dummy = rule.dummy()?;
+        match location {
+            Location::Header(name) => replace_in_header(parts, name, dummy.as_bytes(), secret),
+            Location::BasicAuth => replace_in_basic(parts, dummy.as_bytes(), secret),
+            Location::Query(param) => replace_in_query(parts, param, dummy, secret),
         }
     }
 }
@@ -324,6 +348,25 @@ fn check_secret(rule: &Rule, name: &str, secret: &SecretString) -> Result<(), In
         });
     }
     Ok(())
+}
+
+fn attach(parts: &mut Parts, how: &Attach, secret: &[u8]) -> Option<()> {
+    let (name, value) = match how {
+        Attach::Header { name, prefix } => {
+            let mut value = Zeroizing::new(prefix.as_bytes().to_vec());
+            value.extend_from_slice(secret);
+            (name.clone(), HeaderValue::from_bytes(&value).ok()?)
+        }
+        Attach::Basic { user } => {
+            let mut credentials = Zeroizing::new(user.as_bytes().to_vec());
+            credentials.push(b':');
+            credentials.extend_from_slice(secret);
+            let encoded = Zeroizing::new(format!("Basic {}", STANDARD.encode(&*credentials)));
+            (AUTHORIZATION, HeaderValue::from_str(&encoded).ok()?)
+        }
+    };
+    parts.headers.insert(name, sensitive(value));
+    Some(())
 }
 
 fn replace_in_header(

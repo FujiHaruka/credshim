@@ -36,14 +36,15 @@ sudo $bin service reload
 | `port` | | Destination port. Default 443 |
 | `path_prefix` | | Limits the destination to paths under this prefix (with `/v1`, only `/v1/...`) |
 | `secret` | yes | Name in the secret store that holds the real value. Register it with `credshim-svc secret set <name>` |
-| `dummy` | yes | Dummy given to the app. 24 to 256 characters: letters, digits, `-`, `.`, `_`, and `~`. It must not contain, or be contained in, another rule's dummy |
-| `inject` | yes | Where to look for the dummy and replace it. One or more of `header = "<header name>"` (only the dummy inside the value is replaced, so `Bearer <dummy>` works), `query = "<parameter name>"`, and `basic = true` (Basic authentication) |
+| `dummy` | yes, unless `without_dummy` | Dummy given to the app. 24 to 256 characters: letters, digits, `-`, `.`, `_`, and `~`. It must not contain, or be contained in, another rule's dummy |
+| `inject` | yes | Where to look for the dummy and replace it. One or more of `header = "<header name>"` (only the dummy inside the value is replaced, so `Bearer <dummy>` works), `query = "<parameter name>"`, and `basic = true` (Basic authentication). With `without_dummy`, also `user = "<user name>"` for `basic` and `prefix = "<text>"` for `header` ([Attaching without a dummy](#attaching-without-a-dummy)) |
 | `allow_methods` | | Allowed HTTP methods. All if omitted |
 | `allow_paths` | | Allowed paths. Prefix match on path segment boundaries (`/v1/charges` matches `/v1/charges/ch_1` and does not match `/v1/chargesX`). All if omitted |
 | `limits` | | Request count limits: `per_minute`, `per_day`, and `concurrent` (requests in progress at the same time). No limit if omitted |
-| `env` | | Environment variable name that carries the dummy in `keys.env`. The name must end in `_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD` |
+| `env` | | Environment variable name that carries the dummy in `keys.env`. The name must end in `_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD`. Needs `dummy` |
 | `base_url_prefix` | | Prefix used in [base URL mode](#base-url-mode) |
 | `off_by_default` | | `true` keeps the rule off until the admin turns it on for a while ([Switches](#switches)). Default `false` |
+| `without_dummy` | | `true` attaches the real value to requests to the destination that carry no credential, without a dummy ([Attaching without a dummy](#attaching-without-a-dummy)). Default `false` |
 
 ### How rules apply
 
@@ -52,6 +53,55 @@ sudo $bin service reload
 - If the destination matches but the request is outside `allow_methods` or `allow_paths`, the response is 403. If it exceeds `limits`, the response is 429. In both cases nothing is sent upstream.
 - If a response contains the real value, the proxy changes it back to the dummy before it returns the response to the client (scrub). `[scrub] enabled = false` turns this off, but leave it on.
 - Traffic to a host with no rule is relayed as is, without looking inside. The development CA is needed only for traffic to hosts that have a rule.
+
+### Attaching without a dummy
+
+Some credentials are not sent by an app but typed by a person, such as the Basic authentication of a staging site that you open in a browser. For those, a rule can attach the real value itself, to requests that carry no dummy:
+
+```toml
+[[rule]]
+name = "staging"
+host = "staging.example.com"
+secret = "staging"                           # the password
+inject = { basic = true, user = "alice" }    # sent as Basic authentication of alice and the password
+without_dummy = true
+allow_methods = ["GET", "HEAD"]
+```
+
+For a header, name it and the text that goes before the value: `inject = { header = "authorization", prefix = "Bearer " }`.
+
+- The value is attached only to a request that comes through the proxy (CONNECT), goes to the rule's destination over HTTPS that verifies as in other rules, and does not carry that header already (`Authorization` for `basic`). A request with credentials of its own reaches the service unchanged.
+- Requests through [base URL mode](#base-url-mode) never get it, and the rule cannot have `base_url_prefix`: any page open in a browser can send requests to the base URL listener. Plain HTTP never gets it either.
+- `inject` names exactly one of `header` and `basic`; a query parameter cannot be attached. `basic` needs `user`, which must not contain `:`.
+- `dummy` is optional. With one, a request that carries it is handled as in any other rule. `env` needs a dummy.
+- `allow_methods`, `allow_paths`, and `limits` apply as in other rules: a request that the rule would sign in but that is outside them gets 403 or 429, even though it carries no credential. With `allow_methods = ["GET", "HEAD"]`, a form `POST` or a CORS preflight (`OPTIONS`) to the host is refused.
+- While the rule is off ([Switches](#switches)), requests pass without the value and are not refused.
+- Only one such rule may cover a host and port.
+- If a response contains the real value, the proxy changes it to `credshim-scrubbed`.
+- `config check` marks the rule with `!!`.
+
+What it trades: a rule with a dummy works only for whoever holds the dummy. This one works for every request through the proxy to its destination: from every process that uses the proxy, including those of other accounts on the same machine, because the proxy does not check who connects, and from every page open in a browser that uses the proxy, because any page can make the browser send requests to the host. Keep it to what a person needs (`allow_methods = ["GET", "HEAD"]` keeps pages on other sites from submitting forms to it), and use it only for credentials where that is acceptable, such as a shared staging password ([Threat model](threat-model.md)).
+
+### Using it from a browser
+
+Browsers read neither `HTTPS_PROXY` nor the CA from environment variables. They need two settings.
+
+1. Send the rule's hosts to the proxy, at the address in `HTTPS_PROXY`. Prefer a PAC file that sends only those hosts. A browser that sends everything through the proxy cannot sign in to AWS, because the proxy refuses the AWS access portal and sign-in hosts.
+
+   ```js
+   function FindProxyForURL(url, host) {
+     if (host === "staging.example.com") return "PROXY 127.0.0.1:8787";
+     return "DIRECT";
+   }
+   ```
+
+2. Trust the development CA: the file that `NODE_EXTRA_CA_CERTS` points to (`/etc/credshim/ca.pem` in the recommended setup).
+
+Firefox keeps both in a profile: create a profile for this, set Settings → Network Settings → "Automatic proxy configuration URL" to the PAC file (`file:///…/credshim.pac`), and import the CA in Settings → Privacy & Security → View Certificates → Authorities, with "Trust this CA to identify websites". Other profiles and apps are not affected.
+
+Chrome and Safari take the proxy from the system settings (Chrome also from `--proxy-pac-url`), which apply to every app of the user, and trust only CAs in the macOS keychain. Trusting the CA there is [step 3 of Go tools on macOS](troubleshooting.md#go-tools-on-macos), with the consequences listed there: every app of the developer user then trusts the development CA.
+
+The browser then gets the page signed in and never asks for a password. If it has credentials of its own stored for the site, it sends them, and the rule leaves the request alone.
 
 ## Applying changes
 

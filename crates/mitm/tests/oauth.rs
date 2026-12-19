@@ -163,12 +163,13 @@ fn base_url_spec() -> RuleSpec {
         env: None,
         extra_hosts: Vec::new(),
         secret: "auth".into(),
-        dummy: "credshim-oauth-base-url-dummy-0123456789".into(),
+        dummy: Some("credshim-oauth-base-url-dummy-0123456789".into()),
         inject: InjectSpec {
             header: Some("x-unused".into()),
             ..InjectSpec::default()
         },
         off_by_default: false,
+        without_dummy: false,
     }
 }
 

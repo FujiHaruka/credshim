@@ -21,9 +21,10 @@ static INJECTOR: LazyLock<Injector> = LazyLock::new(|| {
         env: None,
         extra_hosts: Vec::new(),
         secret: "real".into(),
-        dummy: dummy.into(),
+        dummy: Some(dummy.into()),
         inject,
         off_by_default: false,
+        without_dummy: false,
     };
     let rules = RuleSet::new(vec![
         spec(

@@ -55,9 +55,10 @@ fn rule(name: &str, host: &str, dummy: &str, inject: InjectSpec) -> RuleSpec {
         env: None,
         extra_hosts: Vec::new(),
         secret: name.to_string(),
-        dummy: dummy.to_string(),
+        dummy: Some(dummy.to_string()),
         inject,
         off_by_default: false,
+        without_dummy: false,
     }
 }
 
@@ -105,6 +106,7 @@ impl Fixture {
                     header: Some("x-goog-api-key".into()),
                     query: Some("key".into()),
                     basic: false,
+                    ..InjectSpec::default()
                 },
             ),
             rule(

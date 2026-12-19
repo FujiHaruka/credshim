@@ -186,6 +186,12 @@ pub fn policy_entries(config: &Config, marks: &Marks) -> Vec<PolicyEntry> {
             listed(rule.allow_paths.as_deref()),
             limits(&rule.limits)
         );
+        if rule.without_dummy {
+            let _ = writeln!(
+                out,
+                "      attached without a dummy to each request to it that lacks the credential  !! every process that uses the proxy, and every page open in a browser that uses it, is signed in: confirm the rule needs it"
+            );
+        }
         switch(&mut out, rule.off_by_default, None);
         added(&mut out, marks, &rule.name, &rule.secret);
         entries.push("rule", &rule.name, summary, &out, None);

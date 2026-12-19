@@ -286,6 +286,48 @@ async fn a_role_that_takes_over_another_and_rules_off_by_default_are_marked() {
 }
 
 #[tokio::test]
+async fn a_rule_that_attaches_without_a_dummy_is_marked() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[rule]]\nname = \"staging\"\nhost = \"staging.example.com\"\nsecret = \"staging\"\ninject = { basic = true, user = \"alice\" }\nwithout_dummy = true\nallow_methods = [\"GET\", \"HEAD\"]\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let stdout = text(&checked.stdout);
+    assert!(
+        stdout.contains("  rule \"staging\": secret staging -> https://staging.example.com:443  !! host not from a preset: confirm with the service\n      methods: GET, HEAD; paths: all; limits: none\n      attached without a dummy to each request to it that lacks the credential  !! every process that uses the proxy, and every page open in a browser that uses it, is signed in: confirm the rule needs it\n"),
+        "{stdout}"
+    );
+}
+
+#[tokio::test]
+async fn a_rule_without_a_dummy_must_say_it_attaches_without_one() {
+    let home = tempfile::tempdir().unwrap();
+    let draft = write_draft(
+        home.path(),
+        "[[rule]]\nname = \"staging\"\nhost = \"staging.example.com\"\nsecret = \"staging\"\ninject = { basic = true }\n",
+    );
+
+    let checked = output(home.path(), &["config", "check", &draft]).await;
+
+    assert!(!checked.status.success());
+    let stderr = text(&checked.stderr);
+    assert!(
+        stderr.contains(
+            "rule \"staging\": dummy is required unless the rule sets without_dummy = true"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("docs: credshim docs configuration#writing-rules"),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
 async fn rules_that_share_a_switch_must_agree_on_their_default() {
     let home = tempfile::tempdir().unwrap();
     let draft = write_draft(

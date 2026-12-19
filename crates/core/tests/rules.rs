@@ -45,9 +45,10 @@ fn spec(name: &str, host: &str, dummy: &str, inject: InjectSpec) -> RuleSpec {
         env: None,
         extra_hosts: Vec::new(),
         secret: name.to_string(),
-        dummy: dummy.to_string(),
+        dummy: Some(dummy.to_string()),
         inject,
         off_by_default: false,
+        without_dummy: false,
     }
 }
 
@@ -74,6 +75,7 @@ fn specs() -> Vec<RuleSpec> {
                 header: None,
                 query: Some("key".to_string()),
                 basic: false,
+                ..InjectSpec::default()
             },
         ),
         spec(
@@ -559,14 +561,14 @@ fn invalid_rules_are_rejected() {
         "sk-credshim:openai-0123456789abcdef",
     ] {
         let mut spec = ok();
-        spec.dummy = dummy.to_string();
+        spec.dummy = Some(dummy.to_string());
         assert!(
             matches!(RuleSet::new(vec![spec]), Err(RuleError::InvalidDummy(_))),
             "{dummy}"
         );
     }
     assert!(matches!(
-        with(|s| s.dummy = "x".repeat(257)),
+        with(|s| s.dummy = Some("x".repeat(257))),
         RuleError::InvalidDummy(_)
     ));
     assert!(matches!(
@@ -607,7 +609,7 @@ fn duplicate_names_and_overlapping_dummies_are_rejected() {
     );
 
     let mut b = spec("b", "b.example.test", "", header("authorization"));
-    b.dummy = format!("{OPENAI_DUMMY}-longer");
+    b.dummy = Some(format!("{OPENAI_DUMMY}-longer"));
     assert_eq!(
         RuleSet::new(vec![a.clone(), b]).unwrap_err(),
         RuleError::OverlappingDummies("a".to_string(), "b".to_string())
@@ -735,6 +737,6 @@ fn generated_dummies_are_valid_and_distinct() {
     assert_ne!(a, b);
     assert!(a.starts_with("sk-credshim-openai-"));
     let mut spec = spec("openai", "api.openai.com", &a, header("authorization"));
-    spec.dummy = a;
+    spec.dummy = Some(a);
     assert!(RuleSet::new(vec![spec]).is_ok());
 }

@@ -54,12 +54,13 @@ impl Fixture {
             env: None,
             extra_hosts: Vec::new(),
             secret: "openai".into(),
-            dummy: DUMMY.into(),
+            dummy: Some(DUMMY.into()),
             inject: InjectSpec {
                 header: Some("authorization".into()),
                 ..InjectSpec::default()
             },
             off_by_default: false,
+            without_dummy: false,
         }];
         let base_urls = BaseUrls::from_specs(&specs).unwrap();
         let rules = RuleSet::new(specs).unwrap();

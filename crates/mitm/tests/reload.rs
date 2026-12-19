@@ -42,12 +42,13 @@ fn rule(name: &str, host: &str, dummy: &str, limits: Limits) -> RuleSpec {
         env: None,
         extra_hosts: Vec::new(),
         secret: name.into(),
-        dummy: dummy.into(),
+        dummy: Some(dummy.into()),
         inject: InjectSpec {
             header: Some("authorization".into()),
             ..InjectSpec::default()
         },
         off_by_default: false,
+        without_dummy: false,
     }
 }
 

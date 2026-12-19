@@ -225,12 +225,13 @@ fn static_dummies_may_not_use_issued_token_prefixes() {
         env: None,
         extra_hosts: Vec::new(),
         secret: "x".to_string(),
-        dummy: format!("prefix-{}", dummy::generate(ACCESS_TOKEN_PREFIX)),
+        dummy: Some(format!("prefix-{}", dummy::generate(ACCESS_TOKEN_PREFIX))),
         inject: InjectSpec {
             header: Some("authorization".to_string()),
             ..InjectSpec::default()
         },
         off_by_default: false,
+        without_dummy: false,
     };
 
     assert_eq!(

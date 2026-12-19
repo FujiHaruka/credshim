@@ -76,8 +76,8 @@ pub fn render_keys(config: &Config, base_urls: &BaseUrls) -> anyhow::Result<Stri
         vars.push(("AWS_SECRET_ACCESS_KEY", AWS_DUMMY_SECRET));
     }
     for rule in &config.rules {
-        if let Some(name) = &rule.env {
-            vars.push((name, &rule.dummy));
+        if let (Some(name), Some(dummy)) = (&rule.env, &rule.dummy) {
+            vars.push((name, dummy));
         }
     }
     let mut out = String::new();
