@@ -306,7 +306,7 @@ fn rules_that_cannot_attach_are_rejected() {
         );
     }
 
-    for header in ["keep-alive", "proxy-connection", "accept-encoding"] {
+    for header in ["keep-alive", "proxy-connection"] {
         let mut dropped = api();
         dropped.inject.header = Some(header.to_string());
         assert_eq!(

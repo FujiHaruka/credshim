@@ -538,7 +538,6 @@ fn is_forbidden_header(header: &HeaderName) -> bool {
         header::TE,
         header::TRAILER,
         header::PROXY_AUTHORIZATION,
-        header::ACCEPT_ENCODING,
         HeaderName::from_static("keep-alive"),
         HeaderName::from_static("proxy-connection"),
     ]

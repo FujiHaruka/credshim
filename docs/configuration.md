@@ -77,7 +77,7 @@ For a header, name it and the text that goes before the value: `inject = { heade
 - `allow_methods`, `allow_paths`, and `limits` apply as in other rules: a request that the rule would sign in but that is outside them gets 403 or 429, even though it carries no credential. With `allow_methods = ["GET", "HEAD"]`, a form `POST` or a CORS preflight (`OPTIONS`) to the host is refused.
 - While the rule is off ([Switches](#switches)), requests pass without the value and are not refused.
 - Only one such rule may cover a host and port.
-- If a response contains the real value, the proxy changes it to `credshim-scrubbed`. Values shorter than 8 bytes are not looked for, so a short password that the service echoes reaches the client as it is.
+- If a response contains the real value, the proxy changes it to the rule's `dummy`, or to `credshim-scrubbed` when the rule has none. Values shorter than 8 bytes are not looked for, so a short password that the service echoes reaches the client as it is.
 - If the service answers with `Access-Control-Allow-Origin: *`, any page can read the signed-in response: the browser sent the request without credentials, so it lets every page read it. Check the service's CORS headers before using the rule from a browser.
 - `config check` marks the rule with `!!`.
 
