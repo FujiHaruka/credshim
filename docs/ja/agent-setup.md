@@ -73,7 +73,7 @@ credshim config check draft.toml
 3. 次を1つのメッセージにして人に渡す。
    - その `review` のコマンド。管理者のセッションで、[変数](install.md#変数を決める) を決めてから打つ。
    - `review` が端末に表示する「Where it lets each real key go」の表を読み、`!!` の付いた行をすべて確かめ、そのあとで `y` と答えてほしいという依頼。続けて新しいキーを尋ね、SSH の鍵を作り、設定を反映して再読み込みする。
-   - 下書きに AWS SSO のセッションがあれば、`aws sso login` のコマンド。`review` も最後に表示する。
+   - 下書きに AWS SSO のセッションがあれば、`aws sso login` のコマンド。`review` も最後に表示する。以後のログインを、エージェントが頼んだときにスマートフォンで許可したいなら、`credshim docs aws#letting-agents-ask-for-a-login` を案内する。
 
    表はメッセージに入れない。人が読むのは、`review` がプロキシの写しについて表示する表。
 

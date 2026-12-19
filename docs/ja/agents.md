@@ -36,6 +36,8 @@ CredShim の失敗は、どれも詳しく見る方法を示す。CredShim が�
 
 `credshim add` は実行しない。`review`・`secret set`・`aws sso login` に値をパイプで渡したり、端末を偽装したりもしない。これらは人から本物のキーを受け取るもの。
 
+AWS へのリクエストが `CredShimSsoLoginRequired` で失敗し、メッセージが `credshim aws sso request` を示しているときは、`credshim aws sso request <session> --wait` を実行し、人に「ntfy の通知からスマートフォンでログインを許可して」と伝える。ログインのリンクを自分で人に送ったり、ほかの方法でログインを始めたりはしない（`credshim docs aws#letting-agents-ask-for-a-login`）。
+
 ## エージェントへの指示に入れる文
 
 プロジェクトの `AGENTS.md` か `CLAUDE.md`（またはエージェント自身の指示）に入れる。

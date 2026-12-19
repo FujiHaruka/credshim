@@ -36,6 +36,8 @@ In the recommended setup the agent can read neither the config file nor the secr
 
 Do not run `credshim add`, and do not pipe a value into `review`, `secret set` or `aws sso login` or fake a terminal for them: they take real keys from a person.
 
+When an AWS request fails with `CredShimSsoLoginRequired` and the message names `credshim aws sso request`, run `credshim aws sso request <session> --wait` and tell the person to allow the login on their phone from the ntfy notification. Never send them a login link yourself, and do not start a login any other way (`credshim docs aws#letting-agents-ask-for-a-login`).
+
 ## A note for the agent's instructions
 
 Put this in the project's `AGENTS.md` or `CLAUDE.md` (or the agent's own instructions).

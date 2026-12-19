@@ -1,6 +1,7 @@
 pub mod aws;
 pub mod ca;
 pub mod logs;
+pub mod ntfy;
 pub mod oauth;
 pub mod pattern;
 pub mod sshd;
@@ -10,6 +11,7 @@ pub mod upstream;
 pub use aws::{AwsKeys, ClientPayload, Keyring, KeyringEntry, MockAws};
 pub use ca::{LeafCert, LeafOptions, TestCa};
 pub use logs::{LogCapture, capture_logs, fake_secret};
+pub use ntfy::{MockNtfy, Published};
 pub use oauth::{MockOAuth, MockOAuthConfig};
 pub use sso::{MockSso, MockSsoConfig, SsoCounts};
 pub use upstream::{

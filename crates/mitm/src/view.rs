@@ -1,8 +1,9 @@
 //! The view socket: what the developer user may see of the running proxy (the counters, the
 //! switches, the rules, the dummy keys, the pending proposals and the audit log), and the changes
 //! that are harmless whoever makes them: turning a switch off, adding a preset rule with a new
-//! secret, and proposing a change for the admin to review. It has no request that turns a switch
-//! on or applies a proposal: those stay with the admin.
+//! secret, proposing a change for the admin to review, and asking for an AWS SSO login that a person
+//! allows from a notification only the proxy can send. It has no request that turns a switch on or
+//! applies a proposal: those stay with the admin.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
+use credshim_aws::sso::{LoginRequestState, LoginRequestStatus, LoginRequests};
 use credshim_core::switch::Status;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -69,6 +71,11 @@ pub enum ViewRequest {
         note: Option<String>,
     },
     Keys,
+    SsoLogin {
+        session: String,
+        #[serde(default)]
+        start: bool,
+    },
 }
 
 fn default_last() -> usize {
@@ -109,6 +116,14 @@ pub enum ViewAnswer {
     Keys {
         keys: String,
     },
+    SsoLogin {
+        session: String,
+        state: LoginRequestState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_in: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     Error {
         error: String,
     },
@@ -137,6 +152,7 @@ pub struct View {
     policy: RwLock<serde_json::Value>,
     clients: Vec<u32>,
     changes: Option<Arc<dyn Changes>>,
+    sso_logins: Option<(Arc<LoginRequests>, tokio::runtime::Handle)>,
 }
 
 impl View {
@@ -148,7 +164,17 @@ impl View {
             policy: RwLock::new(serde_json::Value::Null),
             clients: Vec::new(),
             changes: None,
+            sso_logins: None,
         }
+    }
+
+    pub fn with_sso_logins(
+        mut self,
+        requests: Arc<LoginRequests>,
+        runtime: tokio::runtime::Handle,
+    ) -> Self {
+        self.sso_logins = Some((requests, runtime));
+        self
     }
 
     pub fn with_changes(mut self, changes: Arc<dyn Changes>) -> Self {
@@ -218,6 +244,7 @@ impl View {
                 Some(changes) => changes.keys(),
                 None => no_changes(),
             },
+            ViewRequest::SsoLogin { session, start } => self.sso_login(by, &session, start),
             ViewRequest::Audit { from, last } => match &self.audit {
                 None => ViewAnswer::Error {
                     error: "no [audit] path is configured, so there is no audit log to show"
@@ -250,8 +277,40 @@ impl View {
         }
     }
 
+    fn sso_login(&self, by: u32, session: &str, start: bool) -> ViewAnswer {
+        let Some((requests, runtime)) = &self.sso_logins else {
+            return ViewAnswer::Error {
+                error:
+                    "this proxy takes no AWS SSO login requests: the admin has not set up [ntfy]"
+                        .to_string(),
+            };
+        };
+        let answered = runtime.block_on(async {
+            if start {
+                requests.request(by, session).await
+            } else {
+                requests.status(session).await
+            }
+        });
+        match answered {
+            Ok(status) => sso_login_answer(status),
+            Err(err) => ViewAnswer::Error {
+                error: err.to_string(),
+            },
+        }
+    }
+
     fn admits(&self, uid: u32, own: u32) -> bool {
         uid == own || uid == 0 || self.clients.contains(&uid)
+    }
+}
+
+fn sso_login_answer(status: LoginRequestStatus) -> ViewAnswer {
+    ViewAnswer::SsoLogin {
+        session: status.session,
+        state: status.state,
+        expires_in: status.expires_in.map(|left| left.as_secs()),
+        reason: status.reason,
     }
 }
 

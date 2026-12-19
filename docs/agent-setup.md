@@ -73,7 +73,7 @@ Fix every problem it lists until it reports a valid config.
 3. Give the person one message with:
    - That `review` command, to run in the admin session with [the install variables](install.md#set-the-variables) set.
    - A request to read the "Where it lets each real key go" table that `review` prints in their terminal, confirm every line marked `!!`, and only then answer `y`. It then asks them for each new key, generates SSH keys, applies the config and reloads.
-   - The `aws sso login` commands, if the draft has AWS SSO sessions: `review` prints them at the end too.
+   - The `aws sso login` commands, if the draft has AWS SSO sessions: `review` prints them at the end too. If the person would rather allow later logins on their phone when you ask for them, point them to `credshim docs aws#letting-agents-ask-for-a-login`.
 
    Do not put the table in the message: the person reads the one `review` prints for the proxy's copy.
 

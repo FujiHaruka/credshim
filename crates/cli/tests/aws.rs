@@ -245,6 +245,77 @@ async fn sso_login_is_for_a_person_at_a_terminal_and_logout_needs_no_network_wit
 }
 
 #[tokio::test]
+async fn login_requests_need_ntfy_a_view_socket_and_a_topic_made_at_a_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    ca_init(home.path()).await;
+    let preset =
+        String::from_utf8(output(home.path(), &["preset", "aws-sso"]).await.stdout).unwrap();
+    let socket = home.path().join("view.sock");
+    let view = format!("[view]\nsocket = \"{}\"\n", socket.display());
+
+    let no_view = write_config(home.path(), &format!("{preset}\n[ntfy]\n"));
+    let checked = output(home.path(), &["run", "--check", "--config", &no_view]).await;
+    assert!(!checked.status.success());
+    assert!(
+        stderr(&checked).contains("[ntfy] needs [view] socket"),
+        "{}",
+        stderr(&checked)
+    );
+    assert!(
+        stderr(&checked).contains("docs: credshim docs aws#letting-agents-ask-for-a-login"),
+        "{}",
+        stderr(&checked)
+    );
+
+    let topic = output(home.path(), &["ntfy", "topic", "--config", &no_view]).await;
+    assert!(!topic.status.success());
+    assert!(
+        stderr(&topic).contains("stdin is not a TTY"),
+        "{}",
+        stderr(&topic)
+    );
+
+    let without = write_config(home.path(), &format!("{preset}\n{view}"));
+    let proxy = spawn_run(
+        home.path(),
+        &["--listen", "127.0.0.1:0", "--config", &without],
+    )
+    .await;
+    let socket_arg = socket.display().to_string();
+    let refused = output(
+        home.path(),
+        &["aws", "sso", "request", "sso", "--socket", &socket_arg],
+    )
+    .await;
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("takes no AWS SSO login requests"),
+        "{}",
+        stderr(&refused)
+    );
+    drop(proxy);
+
+    let with = write_config(home.path(), &format!("{preset}\n{view}\n[ntfy]\n"));
+    let _proxy = spawn_run(home.path(), &["--listen", "127.0.0.1:0", "--config", &with]).await;
+    let asked = output(
+        home.path(),
+        &["aws", "sso", "request", "sso", "--socket", &socket_arg],
+    )
+    .await;
+    assert!(!asked.status.success());
+    assert!(
+        stderr(&asked).contains("no ntfy topic is stored"),
+        "{}",
+        stderr(&asked)
+    );
+    assert!(
+        stderr(&asked).contains("docs: credshim docs aws#letting-agents-ask-for-a-login"),
+        "{}",
+        stderr(&asked)
+    );
+}
+
+#[tokio::test]
 async fn sso_config_errors_name_the_rule_and_field() {
     let home = tempfile::tempdir().unwrap();
     let cases = [

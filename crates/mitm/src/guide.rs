@@ -91,6 +91,7 @@ pub const SWITCH_PLACEHOLDER: &str = "{switch}";
 pub struct Guide {
     details: Details,
     enable: Option<String>,
+    sso_requests: bool,
 }
 
 impl Guide {
@@ -98,6 +99,21 @@ impl Guide {
         Self {
             details,
             enable: None,
+            sso_requests: false,
+        }
+    }
+
+    pub fn with_sso_requests(mut self) -> Self {
+        self.sso_requests = true;
+        self
+    }
+
+    pub(crate) fn credential_failure(&self, err: &credshim_aws::CredentialError) -> String {
+        match err {
+            credshim_aws::CredentialError::LoginRequired(session) if self.sso_requests => format!(
+                "{err}, or ask for one from here with `credshim aws sso request {session} --wait`: a person allows it on their phone from the ntfy notification"
+            ),
+            _ => err.to_string(),
         }
     }
 
@@ -282,4 +298,26 @@ pub(crate) fn error_chain(err: &(dyn std::error::Error + 'static)) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_sso_login_names_the_request_command_only_when_requests_are_taken() {
+        let err = credshim_aws::CredentialError::LoginRequired("work".into());
+        let plain = Guide::new(Details::NoAuditLog).credential_failure(&err);
+        assert!(plain.contains("credshim aws sso login work"), "{plain}");
+        assert!(!plain.contains("sso request"), "{plain}");
+
+        let asking = Guide::new(Details::NoAuditLog)
+            .with_sso_requests()
+            .credential_failure(&err);
+        assert!(asking.contains("credshim aws sso login work"), "{asking}");
+        assert!(
+            asking.contains("`credshim aws sso request work --wait`"),
+            "{asking}"
+        );
+    }
 }

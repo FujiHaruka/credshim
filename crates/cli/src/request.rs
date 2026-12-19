@@ -2,6 +2,7 @@ use std::io::{IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use credshim_aws::sso::LoginRequestState;
 use credshim_mitm::{Handover, ViewAnswer, ViewRequest, ask_view};
 use secrecy::SecretString;
 
@@ -276,5 +277,95 @@ mod tests {
             let err = roundtrip(contents, "KEY", "dummy").unwrap_err();
             assert!(err.to_string().contains(expected), "{err}");
         }
+    }
+}
+
+pub const SSO_REQUEST_TOPIC: &str = "aws#letting-agents-ask-for-a-login";
+const SSO_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub async fn sso_login(
+    session: &str,
+    wait: bool,
+    socket: Option<PathBuf>,
+    config: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    let socket = crate::dashboard::view_socket(socket.as_deref(), config.as_deref())?;
+    let ask = |start: bool| {
+        let socket = socket.clone();
+        let request = ViewRequest::SsoLogin {
+            session: session.to_string(),
+            start,
+        };
+        async move {
+            ask_view(&socket, &request).await.with_context(|| {
+                format!(
+                    "could not use the view socket {}; is the proxy running with [view] socket?",
+                    socket.display()
+                )
+            })
+        }
+    };
+    let mut stderr = std::io::stderr();
+    let mut answer = ask(true).await?;
+    let mut told = false;
+    loop {
+        let ViewAnswer::SsoLogin {
+            state,
+            expires_in,
+            reason,
+            ..
+        } = answer
+        else {
+            return Err(view_error(answer));
+        };
+        match state {
+            LoginRequestState::LoggedIn => {
+                writeln!(
+                    stderr,
+                    "AWS SSO session {session} is logged in; retry the AWS request"
+                )?;
+                return Ok(());
+            }
+            LoginRequestState::Pending if !told => {
+                let minutes = expires_in.unwrap_or(0).div_ceil(60);
+                writeln!(
+                    stderr,
+                    "{}",
+                    printable_lines(&format!(
+                        "Asked for a login to AWS SSO session {session}. Tell the person: allow it on your phone from the ntfy notification within {minutes} minutes, after checking that the AWS page shows the code in that notification."
+                    ))
+                )?;
+                if !wait {
+                    writeln!(
+                        stderr,
+                        "To wait until it is allowed: credshim aws sso request {} --wait",
+                        crate::handoff::shell_word(session)
+                    )?;
+                    return Ok(());
+                }
+                told = true;
+            }
+            LoginRequestState::Pending => {}
+            LoginRequestState::Failed => {
+                bail!(
+                    "the login to AWS SSO session {session} did not finish: {}",
+                    printable_lines(reason.as_deref().unwrap_or("no reason was given"))
+                );
+            }
+            LoginRequestState::NotRequested => {
+                bail!(
+                    "the login to AWS SSO session {session} was not allowed before it expired; ask again"
+                );
+            }
+        }
+        tokio::time::sleep(SSO_POLL).await;
+        answer = ask(false).await?;
+    }
+}
+
+fn view_error(answer: ViewAnswer) -> anyhow::Error {
+    match answer {
+        ViewAnswer::Error { error } => anyhow::anyhow!("{}", printable_lines(&error)),
+        other => anyhow::anyhow!("the proxy gave an unexpected answer: {other:?}"),
     }
 }

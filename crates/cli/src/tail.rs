@@ -100,6 +100,15 @@ fn render(line: &str) -> String {
             rules = text("rules"),
         );
     }
+    if text("ingress") == "sso_login" {
+        let reason = labelled("reason", " (", ")");
+        return format!(
+            "{time} {decision:<11} aws sso login {session} asked for by {by}{reason} via sso_login",
+            decision = text("decision"),
+            session = text("rules"),
+            by = text("by"),
+        );
+    }
     let rules = labelled("rules", " [", "]");
     let service = text("service");
     let operation = text("operation");
@@ -176,6 +185,25 @@ mod tests {
         assert_eq!(
             render(&line),
             "t deny        403 POST https://sts.ap-northeast-1.amazonaws.com:443/ [aws-dev] aws:sts/ap-northeast-1:AssumeRole (credential_operation) via connect"
+        );
+    }
+
+    #[test]
+    fn sso_login_requests_show_the_session_who_asked_and_why_they_failed() {
+        let line = serde_json::json!({
+            "timestamp": "t",
+            "fields": {
+                "ingress": "sso_login",
+                "decision": "failed",
+                "rules": "work",
+                "by": "uid 501",
+                "reason": "the login was not approved before it expired",
+            }
+        })
+        .to_string();
+        assert_eq!(
+            render(&line),
+            "t failed      aws sso login work asked for by uid 501 (the login was not approved before it expired) via sso_login"
         );
     }
 

@@ -22,7 +22,7 @@
 
 | 管理者のセッション | 開発ユーザーのセッション |
 | --- | --- |
-| インストールと更新、ルールの追加、提案の反映（`sudo $bin review`）、本物のキーの登録と入れ替え（`credshim-svc secret set`）、SSH の鍵の生成、AWS SSO のログイン、監査ログ（`credshim-svc tail`）と状態（`credshim-svc status`）の確認、設定の反映（`sudo $bin service reload`） | 環境変数の読み込み（`. /etc/credshim/env`）、新しいキーでのプリセットのルールの追加（`credshim add`）、変更の提案（`credshim propose`）、`credshim doctor`、`credshim dashboard`（拒否・監査ログ・ルール・提案をブラウザで見る）、アプリとエージェント |
+| インストールと更新、ルールの追加、提案の反映（`sudo $bin review`）、本物のキーの登録と入れ替え（`credshim-svc secret set`）、SSH の鍵の生成、AWS SSO のログインとその ntfy のトピック（`credshim-svc ntfy topic`）、監査ログ（`credshim-svc tail`）と状態（`credshim-svc status`）の確認、設定の反映（`sudo $bin service reload`） | 環境変数の読み込み（`. /etc/credshim/env`）、新しいキーでのプリセットのルールの追加（`credshim add`）、変更の提案（`credshim propose`）、AWS SSO のログインを頼む（`credshim aws sso request`）、`credshim doctor`、`credshim dashboard`（拒否・監査ログ・ルール・提案をブラウザで見る）、アプリとエージェント |
 
 ## 1. 開発ユーザーを管理者でなくする
 

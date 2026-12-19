@@ -98,6 +98,33 @@ regions = ["ap-northeast-1"]
 - When the browser cannot come back to the computer that runs `login` (for example, the admin session is an SSH login from another computer), add `--use-device-code`. `login` then shows a URL and a code that you can approve in a browser anywhere, such as on a phone.
 - Allow only a page that opened in the admin session's browser right after you ran `login` there, or that you opened yourself from the URL that `login` printed. An agent can start a login of its own and open a page that looks the same in the developer user's browser, so never allow a login page that appears in the developer user's browser. With `--use-device-code`, do not approve a device code you do not recognize. See the [threat model](threat-model.md#aws-credentials).
 
+### Letting agents ask for a login
+
+The SSO session ends after the session duration set in IAM Identity Center (8 hours by default). From then on, AWS requests fail with `CredShimSsoLoginRequired` until someone logs in again. With an [ntfy](https://ntfy.sh) topic, an agent or the developer user asks the proxy for the login, and a person allows it on their phone, without going to the admin session.
+
+```toml
+[ntfy]
+server = "https://ntfy.sh"           # the default; any ntfy server that takes JSON publishing works
+```
+
+```sh
+# admin session
+sudo -u $user vi /var/lib/credshim/config.toml   # add [ntfy]
+sudo $bin service install                        # [ntfy] takes effect after a restart
+credshim-svc ntfy topic                          # make a random topic, store it, print it once
+
+# developer session (agents run this)
+credshim aws sso request sso --wait
+```
+
+- `ntfy topic` stores a random topic name in the secret store as `credshim-ntfy-topic` and prints it once. Subscribe to it in the ntfy app on the phone. Run it again to replace the topic; the old one gets no more requests. The proxy reads the topic at each request, so replacing it needs no restart. Like `login`, it runs only from a terminal.
+- `request` goes through the view socket. The proxy starts a device-code login with IAM Identity Center itself and posts one notification to the topic: the session, the uid that asked, the code the AWS page must show, and a link to that page. The answer to `request` carries neither the link, the code, nor the topic. With `--wait` it returns once the login is allowed, fails, or expires (after about 10 minutes).
+- The proxy starts a login only when the session needs one: when it is logged in, `request` says so and sends nothing. While a login waits, asking again sends nothing more, and after one ends, the next can be asked for after 60 seconds. Each request and its outcome are in the audit log.
+- On the phone, allow only a login opened from that ntfy notification, and only when the AWS page shows the code in the notification. Never open a login link that an agent pastes into a chat or sends any other way: the agent can start a login of its own, and only the topic tells the two apart.
+- The topic name is what keeps others from posting to it: anyone who knows it, including the operator of the ntfy server, can send a notification that looks like CredShim's. Keep it from the developer user: do not subscribe to it in the developer user's browser, and do not use it for other notifications. Without an access token the proxy refuses a topic shorter than 24 characters. With a reserved topic and an access token (ntfy.sh's paid plans, or a server of your own), posting needs the token too: store it with `credshim-svc secret set credshim-ntfy-token`, and the proxy sends it as a bearer token.
+- With `[ntfy]`, the `CredShimSsoLoginRequired` message also names `credshim aws sso request <session> --wait`.
+- `[ntfy]` needs `[view] socket`. The trial setup gives no protection here, because the agent can read the secret store there. See the [threat model](threat-model.md#aws-credentials).
+
 ### Switching to a stronger role for a while
 
 Keep the everyday role weak, such as a read-only permission set, and let the admin switch the same dummy key to a stronger permission set for a limited time. Clients keep their profiles and Terraform keeps its pinned profile; only the role that CredShim signs with changes.

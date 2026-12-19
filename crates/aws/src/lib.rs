@@ -83,6 +83,10 @@ impl Aws {
         self
     }
 
+    pub fn sso(&self) -> Option<&Arc<SsoProvider>> {
+        self.sso.as_ref()
+    }
+
     pub fn with_assume(mut self, assume: Arc<AssumeProvider>) -> Self {
         self.assume = Some(assume);
         self

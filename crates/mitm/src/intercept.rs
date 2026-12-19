@@ -744,7 +744,7 @@ impl Session {
                             Some(plan.auth.scope.service.as_str()),
                             code,
                             Topic::Error,
-                            err.to_string(),
+                            self.live.guide().credential_failure(&err),
                             refusal_code(reason),
                         );
                         return Err(Box::new(Relayed::new(
@@ -830,6 +830,10 @@ impl Session {
             Err(err) => {
                 let why = scrubbed_text(&services.injector, err.to_string());
                 tracing::warn!(%rule, %source, host = %target.host, error = %why, "could not assume the role for AssumeRole");
+                let why = scrubbed_text(
+                    &services.injector,
+                    self.live.guide().credential_failure(&err),
+                );
                 let (reason, code, outcome) = credential_failure(&err, rule);
                 let response = refuse_aws(
                     code,

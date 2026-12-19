@@ -196,6 +196,17 @@ impl SsoProvider {
         provider
     }
 
+    pub fn session_named(&self, name: &str) -> Option<&SsoSession> {
+        self.sessions.get(name).map(|state| &state.session)
+    }
+
+    pub async fn needs_login(&self, name: &str) -> bool {
+        matches!(
+            self.access_token(name).await,
+            Err(CredentialError::LoginRequired(_))
+        )
+    }
+
     pub async fn credentials(&self, rule: &str) -> Result<Arc<AwsCredentials>, CredentialError> {
         let slot = self
             .roles
