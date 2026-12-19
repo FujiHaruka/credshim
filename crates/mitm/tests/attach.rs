@@ -176,6 +176,42 @@ async fn a_request_with_its_own_credentials_reaches_the_upstream_unchanged() {
 }
 
 #[tokio::test]
+async fn a_request_another_site_makes_the_browser_send_reaches_the_upstream_without_credentials() {
+    for (downstream, alpn) in COMBOS {
+        let fixture = Fixture::with(downstream, alpn).await;
+
+        let response = fixture
+            .client()
+            .get(format!("https://{STAGING}/api/me"))
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "cors")
+            .header("sec-fetch-dest", "empty")
+            .header("origin", "https://elsewhere.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{downstream:?} {alpn:?}");
+        let echo: Echo = response.json().await.unwrap();
+        assert_eq!(echo.header("authorization"), None);
+
+        let response = fixture
+            .client()
+            .get(format!("https://{STAGING}/dashboard"))
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "navigate")
+            .header("sec-fetch-dest", "document")
+            .send()
+            .await
+            .unwrap();
+        let echo: Echo = response.json().await.unwrap();
+        assert_eq!(
+            echo.header("authorization"),
+            Some(fixture.signed_in().as_str())
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_method_outside_the_allow_list_is_403_and_nothing_reaches_upstream() {
     for (downstream, alpn) in COMBOS {
         let fixture = Fixture::with(downstream, alpn).await;

@@ -71,17 +71,17 @@ allow_methods = ["GET", "HEAD"]
 For a header, name it and the text that goes before the value: `inject = { header = "authorization", prefix = "Bearer " }`.
 
 - The value is attached only to a request that comes through the proxy (CONNECT), goes to the rule's destination over HTTPS that verifies as in other rules, and does not carry that header already (`Authorization` for `basic`). A request with credentials of its own reaches the service unchanged.
+- A request that the browser marks as sent by a page on another site (`Sec-Fetch-Site: cross-site`) gets nothing, so a page on another site can neither read a signed-in response nor open a signed-in WebSocket. The exception is opening a page in a tab (a `GET` or `HEAD` navigation), so a link to the site from chat or an issue still opens it signed in. A request without `Sec-Fetch-Site` whose `Origin` is not the destination's own gets nothing either. Tools such as `curl` send neither header and are signed in.
 - Requests through [base URL mode](#base-url-mode) never get it, and the rule cannot have `base_url_prefix`: any page open in a browser can send requests to the base URL listener. Plain HTTP never gets it either.
 - `inject` names exactly one of `header` and `basic`; a query parameter cannot be attached. `basic` needs `user`, which must not contain `:`.
 - `dummy` is optional. With one, a request that carries it is handled as in any other rule. `env` needs a dummy.
 - `allow_methods`, `allow_paths`, and `limits` apply as in other rules: a request that the rule would sign in but that is outside them gets 403 or 429, even though it carries no credential. With `allow_methods = ["GET", "HEAD"]`, a form `POST` or a CORS preflight (`OPTIONS`) to the host is refused.
 - While the rule is off ([Switches](#switches)), requests pass without the value and are not refused.
-- Only one such rule may cover a host and port.
+- Only one such rule may cover a host and port. Where another rule replaces a dummy on the same host and port, a request carrying that dummy also gets this rule's value, and must fit this rule's `allow_methods`, `allow_paths` and `limits` too.
 - If a response contains the real value, the proxy changes it to the rule's `dummy`, or to `credshim-scrubbed` when the rule has none. Values shorter than 8 bytes are not looked for, so a short password that the service echoes reaches the client as it is.
-- If the service answers with `Access-Control-Allow-Origin: *`, any page can read the signed-in response: the browser sent the request without credentials, so it lets every page read it. Check the service's CORS headers before using the rule from a browser.
 - `config check` marks the rule with `!!`.
 
-What it trades: a rule with a dummy works only for whoever holds the dummy. This one works for every request through the proxy to its destination: from every process that uses the proxy, including those of other accounts on the same machine, because the proxy does not check who connects, and from every page open in a browser that uses the proxy, because any page can make the browser send requests to the host. Keep it to what a person needs (`allow_methods = ["GET", "HEAD"]` keeps pages on other sites from submitting `POST` forms to it, but any page can still make the browser send a `GET`, so allow only paths where a `GET` changes nothing), and use it only for credentials where that is acceptable, such as a shared staging password ([Threat model](threat-model.md)).
+What it trades: a rule with a dummy works only for whoever holds the dummy. This one works for every request through the proxy to its destination: from every process that uses the proxy, including those of other accounts on the same machine, because the proxy does not check who connects, and from every page open in a browser that uses the proxy, because a link or a redirect on any page opens the host signed in. Keep it to what a person needs (`allow_methods = ["GET", "HEAD"]`, and only paths where opening them changes nothing), and use it only for credentials where that is acceptable, such as a shared staging password ([Threat model](threat-model.md)).
 
 ### Using it from a browser
 

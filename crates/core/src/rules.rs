@@ -82,6 +82,39 @@ impl RuleSet {
     }
 }
 
+fn sent_by_another_site(dest: Destination<'_>, parts: &Parts) -> bool {
+    let header = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.trim().to_ascii_lowercase())
+    };
+    match header("sec-fetch-site").as_deref() {
+        Some("same-origin" | "same-site" | "none") => false,
+        Some("cross-site") => {
+            !is_top_level_navigation(parts, header("sec-fetch-mode"), header("sec-fetch-dest"))
+        }
+        Some(_) => true,
+        None => header("origin").is_some_and(|origin| origin != own_origin(dest)),
+    }
+}
+
+fn is_top_level_navigation(parts: &Parts, mode: Option<String>, dest: Option<String>) -> bool {
+    matches!(parts.method, http::Method::GET | http::Method::HEAD)
+        && mode.as_deref() == Some("navigate")
+        && dest.as_deref() == Some("document")
+}
+
+fn own_origin(dest: Destination<'_>) -> String {
+    let host = dest.host.to_ascii_lowercase();
+    if dest.port == 443 {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}:{}", dest.port)
+    }
+}
+
 pub(crate) fn decide<'r>(
     rules: impl IntoIterator<Item = &'r Rule>,
     dest: Destination<'_>,
@@ -131,7 +164,12 @@ pub(crate) fn decide<'r>(
                 .bindings()
                 .iter()
                 .any(|binding| binding.applies_to(dest.host, dest.port, parts.uri.path()));
-            if !replacing && bound && how.is_absent_from(&parts.headers) && is_on(rule) {
+            if !replacing
+                && bound
+                && how.is_absent_from(&parts.headers)
+                && !sent_by_another_site(dest, parts)
+                && is_on(rule)
+            {
                 edits.push(Edit {
                     rule,
                     action: Action::Attach(how),

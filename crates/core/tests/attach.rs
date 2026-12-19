@@ -182,6 +182,112 @@ fn a_rule_switched_off_attaches_nothing_and_refuses_nothing() {
 }
 
 #[test]
+fn a_request_another_site_makes_the_browser_send_is_not_signed_in() {
+    let injector = injector(vec![staging()]);
+    for headers in [
+        vec![
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-dest", "empty"),
+        ],
+        vec![
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "websocket"),
+            ("sec-fetch-dest", "websocket"),
+            ("upgrade", "websocket"),
+            ("connection", "upgrade"),
+            ("origin", "https://elsewhere.example"),
+        ],
+        vec![
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "iframe"),
+        ],
+        vec![
+            ("sec-fetch-site", "Cross-Site"),
+            ("sec-fetch-mode", "no-cors"),
+            ("sec-fetch-dest", "image"),
+        ],
+        vec![("sec-fetch-site", "somewhere-new")],
+        vec![("origin", "https://elsewhere.example")],
+        vec![("origin", "null")],
+        vec![("origin", "https://staging.example.test:8443")],
+    ] {
+        let mut parts = request("GET", "/", &headers);
+        assert_eq!(
+            injector.apply(STAGING, &mut parts).unwrap(),
+            Verdict::Pass,
+            "{headers:?}"
+        );
+        assert_eq!(authorization(&parts), None, "{headers:?}");
+    }
+}
+
+#[test]
+fn a_form_another_site_posts_is_not_signed_in() {
+    let mut parts = request(
+        "POST",
+        "/",
+        &[
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+            ("origin", "https://elsewhere.example"),
+        ],
+    );
+    assert_eq!(
+        injector(vec![staging()])
+            .apply(STAGING, &mut parts)
+            .unwrap(),
+        Verdict::Pass
+    );
+    assert_eq!(authorization(&parts), None);
+}
+
+#[test]
+fn the_site_itself_a_typed_address_and_a_followed_link_are_signed_in() {
+    let signer = injector(vec![staging()]);
+    for headers in [
+        vec![("sec-fetch-site", "none"), ("sec-fetch-mode", "navigate")],
+        vec![
+            ("sec-fetch-site", "same-origin"),
+            ("sec-fetch-mode", "websocket"),
+            ("origin", "https://staging.example.test"),
+        ],
+        vec![("sec-fetch-site", "same-site"), ("sec-fetch-mode", "cors")],
+        vec![
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+        ],
+        vec![("origin", "https://Staging.example.test")],
+        vec![],
+    ] {
+        let mut parts = request("GET", "/", &headers);
+        assert_eq!(
+            signer.apply(STAGING, &mut parts).unwrap(),
+            Verdict::Injected(vec!["staging".to_string()]),
+            "{headers:?}"
+        );
+    }
+    let mut on_port = staging();
+    on_port.port = Some(8443);
+    let dest = Destination {
+        host: STAGING.host,
+        port: 8443,
+    };
+    let mut parts = request(
+        "POST",
+        "/",
+        &[("origin", "https://staging.example.test:8443")],
+    );
+    assert!(matches!(
+        injector(vec![on_port]).apply(dest, &mut parts).unwrap(),
+        Verdict::Injected(_)
+    ));
+}
+
+#[test]
 fn a_request_outside_the_allow_lists_is_refused() {
     let mut read_only = staging();
     read_only.allow_methods = Some(vec!["GET".to_string(), "HEAD".to_string()]);
