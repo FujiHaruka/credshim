@@ -3,7 +3,7 @@ use std::time::{Duration, Instant, SystemTime};
 use credshim_secrets::{SecretStore, StoreError};
 
 use super::SsoSession;
-use super::api::{Api, ApiError, Client, Pkce, Token, Transport};
+use super::api::{Api, ApiError, Client, DeviceAuthorization, Pkce, Token, Transport};
 use super::callback::{Callback, Outcome};
 use super::stored::StoredLogin;
 
@@ -102,32 +102,97 @@ async fn browser(
 }
 
 async fn device(api: &Api<'_>, show: impl FnOnce(&Prompt)) -> Result<(Client, Token), LoginError> {
+    let pending = start_device(api).await?;
+    show(&pending.prompt);
+    let token = poll_device(api, &pending).await?;
+    Ok((pending.client, token))
+}
+
+pub struct PendingDeviceLogin {
+    session: SsoSession,
+    client: Client,
+    authorization: DeviceAuthorization,
+    prompt: Prompt,
+    deadline: Instant,
+}
+
+impl std::fmt::Debug for PendingDeviceLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingDeviceLogin")
+            .field("session", &self.session.name())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingDeviceLogin {
+    pub fn prompt(&self) -> &Prompt {
+        &self.prompt
+    }
+
+    pub fn session(&self) -> &SsoSession {
+        &self.session
+    }
+
+    pub async fn finish(
+        self,
+        transport: &dyn Transport,
+        store: &dyn SecretStore,
+    ) -> Result<(), LoginError> {
+        let api = Api {
+            transport,
+            session: &self.session,
+        };
+        let token = poll_device(&api, &self).await?;
+        let stored = StoredLogin::new(self.client, token);
+        store.set(&self.session.secret_name(), stored.to_secret(&self.session))?;
+        Ok(())
+    }
+}
+
+pub async fn start_device_login(
+    session: &SsoSession,
+    transport: &dyn Transport,
+) -> Result<PendingDeviceLogin, LoginError> {
+    start_device(&Api { transport, session }).await
+}
+
+async fn start_device(api: &Api<'_>) -> Result<PendingDeviceLogin, LoginError> {
     let client = api.register_device_client().await?;
     let authorization = api.start_device_authorization(&client).await?;
-    show(&Prompt {
+    let prompt = Prompt {
         url: authorization
             .verification_uri_complete
             .clone()
             .unwrap_or_else(|| authorization.verification_uri.clone()),
         user_code: Some(authorization.user_code.clone()),
         expires_in: authorization.expires_in,
-    });
-    let deadline = Instant::now() + authorization.expires_in;
-    let mut interval = authorization.interval.max(MIN_POLL_INTERVAL);
+    };
+    Ok(PendingDeviceLogin {
+        session: api.session.clone(),
+        deadline: Instant::now() + authorization.expires_in,
+        client,
+        authorization,
+        prompt,
+    })
+}
+
+async fn poll_device(api: &Api<'_>, pending: &PendingDeviceLogin) -> Result<Token, LoginError> {
+    let mut interval = pending.authorization.interval.max(MIN_POLL_INTERVAL);
     loop {
-        if Instant::now() + interval > deadline {
+        if Instant::now() + interval > pending.deadline {
             return Err(LoginError::TimedOut);
         }
         tokio::time::sleep(interval).await;
         match api
-            .create_token_from_device(&client, &authorization.device_code)
+            .create_token_from_device(&pending.client, &pending.authorization.device_code)
             .await
         {
-            Ok(token) => return Ok((client, token)),
+            Ok(token) => return Ok(token),
             Err(err) => match err.code() {
                 Some("authorization_pending") => {}
                 Some("slow_down") => interval += SLOW_DOWN_STEP,
                 Some("expired_token") => return Err(LoginError::TimedOut),
+                Some("access_denied") => return Err(LoginError::Denied(err.to_string())),
                 _ => return Err(err.into()),
             },
         }

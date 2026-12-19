@@ -9,9 +9,9 @@ use credshim_secrets::{BackendConfig, SecretStore};
 
 use crate::config::Config;
 
-pub const RESTART_ONLY: [&str; 11] = [
+pub const RESTART_ONLY: [&str; 12] = [
     "listen", "ca", "secrets", "audit", "status", "view", "ssh", "ssh_key", "oauth", "vault",
-    "limits",
+    "limits", "ntfy",
 ];
 
 pub fn restart_only_changes(running: &toml::Table, loaded: &toml::Table) -> Vec<&'static str> {

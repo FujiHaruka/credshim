@@ -97,6 +97,9 @@ function requestText(fields) {
     const proposal = fields.proposal ? ` (proposal ${str(fields.proposal)})` : "";
     return `config ${str(fields.decision)} ${str(fields.rules)}${proposal} by ${str(fields.by) || "?"}`;
   }
+  if (str(fields.ingress) === "sso_login") {
+    return `aws sso login ${str(fields.rules)} asked for by ${str(fields.by) || "?"}`;
+  }
   if (str(fields.ingress) === "ssh_agent") {
     return `ssh ${str(fields.user)}@${str(fields.host_key)}`;
   }

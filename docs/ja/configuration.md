@@ -117,7 +117,7 @@ Chrome と Safari は、プロキシをシステムの設定から読み（Chrom
 
 | すぐ反映される | 再起動が要る（`sudo $bin service install`。処理中の接続は切れる） |
 | --- | --- |
-| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、`[view]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
+| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、`[view]`、`[ntfy]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
 
 ## プリセットを自分で足す
 

@@ -4,18 +4,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use credshim_aws::sso::{Flow, LoginError, LogoutOutcome, Transport};
+use credshim_aws::sso::{
+    Flow, LoginError, LoginRequestState, LoginRequests, LogoutOutcome, Ntfy, Transport,
+};
 use credshim_aws::{
     Aws, AwsRule, AwsSsoRoleSpec, Signer, SsoOptions, SsoProvider, SsoSession, SsoSessionSpec,
 };
 use credshim_core::{Injector, RuleSet, Secrets};
 use credshim_mitm::{
-    CertificateAuthority, Intercept, Proxy, ProxyConfig, TestingHooks, Upstream, UpstreamTransport,
+    CertificateAuthority, Intercept, Proxy, ProxyConfig, Stats, Switchboard, TestingHooks,
+    Upstream, UpstreamTransport, View, ViewAnswer, ViewRequest, ask_view, serve_view,
 };
 use credshim_secrets::{AgeFileStore, SecretStore};
 use credshim_testkit::aws::client_sign;
 use credshim_testkit::{
-    AwsKeys, ClientPayload, Keyring, LogCapture, MockAws, MockSso, MockSsoConfig, TestCa,
+    AwsKeys, ClientPayload, Keyring, LogCapture, MockAws, MockNtfy, MockSso, MockSsoConfig, TestCa,
     capture_logs, install_crypto_provider,
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -25,6 +28,7 @@ const STS: &str = "sts.ap-northeast-1.amazonaws.com";
 const DYNAMODB: &str = "dynamodb.ap-northeast-1.amazonaws.com";
 const OIDC: &str = "oidc.ap-northeast-1.amazonaws.com";
 const PORTAL: &str = "portal.sso.ap-northeast-1.amazonaws.com";
+const NTFY: &str = "ntfy.credshim.test";
 const START_URL: &str = "https://credshim-test.awsapps.com/start";
 const SESSION: &str = "work";
 const RULE: &str = "aws-sso-dev";
@@ -35,9 +39,11 @@ struct Fixture {
     dev_ca: Arc<CertificateAuthority>,
     aws: MockAws,
     sso: MockSso,
+    ntfy: MockNtfy,
     session: SsoSession,
     store: Arc<dyn SecretStore>,
     transport: Arc<UpstreamTransport>,
+    provider: Arc<SsoProvider>,
     dir: tempfile::TempDir,
 }
 
@@ -48,6 +54,7 @@ impl Fixture {
         let keyring = Keyring::default();
         let aws = MockAws::start_with(upstream_ca.issue(&[STS, DYNAMODB]), keyring.clone()).await;
         let sso = MockSso::start(upstream_ca.issue(&[OIDC, PORTAL]), keyring, config).await;
+        let ntfy = MockNtfy::start(upstream_ca.issue(&[NTFY])).await;
         let dir = tempfile::tempdir().unwrap();
         let dev_ca = Arc::new(CertificateAuthority::init(&dir.path().join("ca")).unwrap());
         let mut overrides: HashMap<String, std::net::SocketAddr> = [STS, DYNAMODB]
@@ -56,6 +63,7 @@ impl Fixture {
             .collect();
         overrides.insert(OIDC.to_string(), sso.addr());
         overrides.insert(PORTAL.to_string(), sso.addr());
+        overrides.insert(NTFY.to_string(), ntfy.addr());
         let upstream = Upstream::with_testing_hooks(TestingHooks {
             extra_trust_anchors: vec![upstream_ca.cert_der()],
             resolve_overrides: overrides,
@@ -117,7 +125,7 @@ impl Fixture {
         );
         config.injector = Arc::new(injector);
         config.aws = Some(Arc::new(
-            Aws::new(rules, Signer::default()).with_sso(provider),
+            Aws::new(rules, Signer::default()).with_sso(provider.clone()),
         ));
         let proxy = Proxy::bind(config, upstream).await.unwrap();
         Self {
@@ -125,9 +133,11 @@ impl Fixture {
             dev_ca,
             aws,
             sso,
+            ntfy,
             session: sessions.into_iter().next().unwrap(),
             store,
             transport,
+            provider,
             dir,
         }
     }
@@ -725,4 +735,239 @@ async fn the_device_code_flow_still_logs_in_for_a_browser_elsewhere() {
     let (status, body) = f.caller_identity().await;
     assert_eq!(status, StatusCode::OK, "{body}");
     f.assert_nothing_leaked(&logs, &[&body]);
+}
+
+struct Requests {
+    socket: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+    _server: tokio::task::JoinHandle<()>,
+}
+
+impl Requests {
+    async fn ask(&self, start: bool) -> ViewAnswer {
+        ask_view(
+            &self.socket,
+            &ViewRequest::SsoLogin {
+                session: SESSION.into(),
+                start,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn ask_for(&self, session: &str) -> ViewAnswer {
+        ask_view(
+            &self.socket,
+            &ViewRequest::SsoLogin {
+                session: session.into(),
+                start: true,
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn wait_until(&self, wanted: LoginRequestState) -> ViewAnswer {
+        for _ in 0..100 {
+            let answer = self.ask(false).await;
+            if matches!(&answer, ViewAnswer::SsoLogin { state, .. } if *state == wanted) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the login request never became {wanted:?}");
+    }
+}
+
+impl Fixture {
+    fn requests(&self, cooldown: Duration) -> Requests {
+        let ntfy = Ntfy::new(
+            &format!("https://{NTFY}"),
+            self.store.clone(),
+            self.transport.clone(),
+        )
+        .unwrap();
+        let requests = Arc::new(
+            LoginRequests::new(ntfy, self.store.clone(), self.transport.clone())
+                .with_cooldown(cooldown),
+        );
+        requests.set_provider(Some(self.provider.clone()));
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("view.sock");
+        let view = View::new(
+            Arc::new(Stats::new([RULE])),
+            Arc::new(Switchboard::open(None)),
+            None,
+        )
+        .with_sso_logins(requests, tokio::runtime::Handle::current());
+        let server = serve_view(&socket, Arc::new(view)).unwrap();
+        Requests {
+            socket,
+            _dir: dir,
+            _server: server,
+        }
+    }
+}
+
+fn state_of(answer: &ViewAnswer) -> LoginRequestState {
+    match answer {
+        ViewAnswer::SsoLogin { state, .. } => *state,
+        other => panic!("expected an SSO login answer, got {other:?}"),
+    }
+}
+
+fn error_of(answer: &ViewAnswer) -> &str {
+    match answer {
+        ViewAnswer::Error { error } => error,
+        other => panic!("expected an error, got {other:?}"),
+    }
+}
+
+fn shown_code(message: &str) -> String {
+    message
+        .split("shows the code ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_asks_for_a_login_and_a_person_allows_it_from_the_notification() {
+    let logs = capture_logs();
+    let f = Fixture::new(MockSsoConfig::default(), quick(Duration::ZERO)).await;
+    let topic = credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    let requests = f.requests(Duration::from_secs(60));
+
+    let asked = requests.ask(true).await;
+    assert_eq!(state_of(&asked), LoginRequestState::Pending);
+    let shown = serde_json::to_string(&asked).unwrap();
+    assert!(!shown.contains(&topic), "{shown}");
+    let published = f.ntfy.published();
+    assert_eq!(published.len(), 1);
+    let notice = &published[0].body;
+    assert_eq!(notice["topic"], topic.as_str());
+    assert_eq!(published[0].path, "/");
+    let message = notice["message"].as_str().unwrap();
+    let code = shown_code(message);
+    assert!(message.contains(START_URL), "{message}");
+    assert!(
+        notice["click"].as_str().unwrap().contains(&code),
+        "{notice}"
+    );
+    assert!(!shown.contains(&code), "{shown}");
+
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+    assert_eq!(f.ntfy.published().len(), 1);
+    assert_eq!(f.sso.counts().registrations, 1);
+
+    f.sso.approve(&code);
+    requests.wait_until(LoginRequestState::LoggedIn).await;
+    let (status, body) = f.caller_identity().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::LoggedIn
+    );
+    assert_eq!(f.ntfy.published().len(), 1);
+    assert!(
+        logs.contents().contains("decision=\"logged_in\""),
+        "{}",
+        logs.contents()
+    );
+    logs.assert_absent(&[&topic]);
+    f.assert_nothing_leaked(&logs, &[&body]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_login_starts_without_a_topic_only_the_proxy_knows() {
+    let logs = capture_logs();
+    let f = Fixture::new(MockSsoConfig::default(), quick(Duration::ZERO)).await;
+    let requests = f.requests(Duration::from_secs(60));
+
+    let missing = requests.ask(true).await;
+    assert!(
+        error_of(&missing).contains("no ntfy topic is stored"),
+        "{missing:?}"
+    );
+    let guessable = credshim_testkit::fake_secret("short")
+        .rsplit('-')
+        .next()
+        .unwrap()[..16]
+        .to_string();
+    f.store
+        .set(
+            credshim_aws::sso::NTFY_TOPIC_SECRET,
+            secrecy::SecretString::from(guessable.clone()),
+        )
+        .unwrap();
+    let short = requests.ask(true).await;
+    assert!(
+        error_of(&short).contains("others could guess it"),
+        "{short:?}"
+    );
+    assert_eq!(f.sso.counts().registrations, 0);
+    assert!(f.ntfy.published().is_empty());
+
+    let topic = credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    f.ntfy.answer_with(StatusCode::FORBIDDEN);
+    let refused = requests.ask(true).await;
+    assert!(
+        error_of(&refused).contains("ntfy server refused the notification (403 Forbidden)"),
+        "{refused:?}"
+    );
+    assert!(!error_of(&refused).contains(&topic));
+    assert_eq!(
+        state_of(&requests.ask(false).await),
+        LoginRequestState::NotRequested
+    );
+    assert_eq!(f.stored(), None);
+
+    let unknown = requests.ask_for("other").await;
+    assert!(
+        error_of(&unknown)
+            .contains("no [[aws_sso_role]] uses an [[aws_sso_session]] named \"other\""),
+        "{unknown:?}"
+    );
+    logs.assert_absent(&[&topic, &guessable]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unanswered_request_expires_says_so_and_holds_off_the_next_one() {
+    let f = Fixture::new(
+        MockSsoConfig {
+            device_expires_in_secs: 2,
+            ..MockSsoConfig::default()
+        },
+        quick(Duration::ZERO),
+    )
+    .await;
+    credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    let requests = f.requests(Duration::from_secs(60));
+
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+    let failed = requests.wait_until(LoginRequestState::Failed).await;
+    let ViewAnswer::SsoLogin { reason, .. } = &failed else {
+        unreachable!()
+    };
+    assert!(
+        reason
+            .as_deref()
+            .unwrap()
+            .contains("not approved before it expired"),
+        "{failed:?}"
+    );
+
+    let again = requests.ask(true).await;
+    assert!(error_of(&again).contains("ask again in"), "{again:?}");
+    assert_eq!(f.ntfy.published().len(), 1);
+    assert_eq!(f.stored(), None);
 }

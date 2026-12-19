@@ -1,7 +1,9 @@
 mod api;
 mod callback;
 mod login;
+mod notify;
 mod provider;
+mod request;
 mod stored;
 
 use std::collections::HashSet;
@@ -10,8 +12,18 @@ use credshim_core::rule::is_identifier;
 use serde::Deserialize;
 
 pub use api::{BoxFuture, RoleCredentials, Transport, TransportError};
-pub use login::{Flow, LoginError, LogoutError, LogoutOutcome, Prompt, login, logout};
+pub use login::{
+    Flow, LoginError, LogoutError, LogoutOutcome, PendingDeviceLogin, Prompt, login, logout,
+    start_device_login,
+};
+pub use notify::{
+    DEFAULT_NTFY_SERVER, MIN_TOPIC_LEN, NTFY_TOKEN_SECRET, NTFY_TOPIC_SECRET, Notice, NotifyError,
+    Ntfy, check_server, store_new_topic, valid_topic,
+};
 pub use provider::{CredentialError, SsoOptions, SsoProvider};
+pub use request::{
+    LoginRequestError, LoginRequestState, LoginRequestStatus, LoginRequests, REQUEST_COOLDOWN,
+};
 pub use stored::StoredError;
 
 pub const SECRET_PREFIX: &str = "credshim-aws-sso-";

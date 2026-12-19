@@ -22,7 +22,7 @@ Processes of the developer user can read what is typed into that terminal (they 
 
 | Admin session | Developer session |
 | --- | --- |
-| Installing and updating, adding rules, applying proposals (`sudo $bin review`), registering and replacing real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login, checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), adding a preset rule with a new key (`credshim add`), proposing changes (`credshim propose`), `credshim doctor`, `credshim dashboard` (refusals, the audit log, the rules and the proposals in a browser), apps and agents |
+| Installing and updating, adding rules, applying proposals (`sudo $bin review`), registering and replacing real keys (`credshim-svc secret set`), generating SSH keys, AWS SSO login and its ntfy topic (`credshim-svc ntfy topic`), checking the audit log (`credshim-svc tail`) and status (`credshim-svc status`), applying changes (`sudo $bin service reload`) | Loading the environment variables (`. /etc/credshim/env`), adding a preset rule with a new key (`credshim add`), proposing changes (`credshim propose`), asking for an AWS SSO login (`credshim aws sso request`), `credshim doctor`, `credshim dashboard` (refusals, the audit log, the rules and the proposals in a browser), apps and agents |
 
 ## 1. Make the developer user a non-admin
 

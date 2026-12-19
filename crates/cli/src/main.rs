@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use credshim_aws::sso::{DEFAULT_NTFY_SERVER, LoginRequests, Ntfy};
 use credshim_aws::{
     AssumeProvider, Aws, AwsCredentials, Signer, SsoOptions, SsoProvider, SsoSession,
 };
@@ -343,6 +344,22 @@ enum Command {
         #[command(subcommand)]
         command: AwsCommand,
     },
+    #[command(about = "Set up the ntfy topic that carries AWS SSO login requests to a phone")]
+    Ntfy {
+        #[command(subcommand)]
+        command: NtfyCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum NtfyCommand {
+    #[command(
+        about = "Make a new random topic, store it in the secret store and print it once to subscribe to on a phone (a person at a terminal, admin session)"
+    )]
+    Topic {
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
 }
 
 const CONFIG_HELP: &str = "Config file (default: the service's, or ~/.config/credshim/config.toml)";
@@ -433,6 +450,26 @@ enum SsoCommand {
             help = "Approve a code in any browser, such as on another computer or a phone, instead of a browser on this computer"
         )]
         use_device_code: bool,
+        #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
+        config: Option<PathBuf>,
+    },
+    #[command(
+        about = "Ask the proxy for a login (developer user and agents); a person allows it on their phone from the ntfy notification"
+    )]
+    Request {
+        #[arg(help = "Name of the [[aws_sso_session]]")]
+        session: String,
+        #[arg(
+            long,
+            help = "Wait until the login is allowed, fails or expires (at most about 10 minutes)"
+        )]
+        wait: bool,
+        #[arg(
+            long,
+            value_name = "PATH",
+            help = "View socket of the proxy, instead of $CREDSHIM_VIEW_SOCKET or [view] socket"
+        )]
+        socket: Option<PathBuf>,
         #[arg(long, value_name = "FILE", help = CONFIG_HELP)]
         config: Option<PathBuf>,
     },
@@ -556,6 +593,8 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("ssh", "ssh#configuration"),
     ("aws", "aws"),
     ("aws sso", "aws#aws-iam-identity-center-sso"),
+    ("aws sso request", request::SSO_REQUEST_TOPIC),
+    ("ntfy", request::SSO_REQUEST_TOPIC),
     ("aws eks", eks::TOPIC),
 ];
 
@@ -854,6 +893,24 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
         Command::Aws {
             command:
                 AwsCommand::Sso {
+                    command:
+                        SsoCommand::Request {
+                            session,
+                            wait,
+                            socket,
+                            config,
+                        },
+                },
+        } => request::sso_login(&session, wait, socket, config).await,
+        Command::Ntfy {
+            command: NtfyCommand::Topic { config },
+        } => {
+            init_logging(None)?;
+            ntfy_topic(config.as_deref())
+        }
+        Command::Aws {
+            command:
+                AwsCommand::Sso {
                     command: SsoCommand::Logout { session, config },
                 },
         } => {
@@ -1106,6 +1163,10 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
         sources.set_oauth(Arc::new(oauth));
     }
     let routing = sources.build(&config)?;
+    let sso_logins = sso_login_requests(&config, &mut sources, &upstream)?;
+    if let Some(requests) = &sso_logins {
+        requests.set_provider(sso_provider(&routing));
+    }
     if !routing.scrub {
         tracing::warn!("response scrubbing is disabled");
     }
@@ -1119,7 +1180,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     proxy_config.aws = routing.aws;
     proxy_config.scrub = routing.scrub;
     proxy_config.base_urls = routing.base_urls;
-    proxy_config.guide = Guide::new(details(&config, loaded.source.as_deref())).with_enable(
+    let mut guide = Guide::new(details(&config, loaded.source.as_deref())).with_enable(
         handoff::Handoff::current().as_service(
             &format!(
                 "enable {} --for 30m",
@@ -1128,6 +1189,10 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             loaded.source.as_deref(),
         ),
     );
+    if sso_logins.is_some() {
+        guide = guide.with_sso_requests();
+    }
+    proxy_config.guide = guide;
     switchboard.declare(switch_defaults);
     let _status = config
         .status
@@ -1162,6 +1227,9 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                     reload_requests.clone(),
                 )));
             }
+            if let Some(requests) = &sso_logins {
+                view = view.with_sso_logins(requests.clone(), tokio::runtime::Handle::current());
+            }
             let view = Arc::new(view);
             view.set_policy(draft::policy_json(
                 &config,
@@ -1194,6 +1262,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         &loaded.table,
                         &switchboard,
                         view.as_ref().map(|(view, _)| view.as_ref()),
+                        sso_logins.as_deref(),
                     )
                 });
                 if let Err(err) = reloaded {
@@ -1209,6 +1278,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         &loaded.table,
                         &switchboard,
                         view.as_ref().map(|(view, _)| view.as_ref()),
+                        sso_logins.as_deref(),
                     )
                 });
                 if let Err(err) = &reloaded {
@@ -1228,12 +1298,17 @@ fn reload(
     running: &toml::Table,
     switchboard: &Switchboard,
     view: Option<&credshim_mitm::View>,
+    sso_logins: Option<&LoginRequests>,
 ) -> anyhow::Result<()> {
     let loaded = load_config(config_path)?;
     let defaults = switches::defaults(&loaded.config)?;
     let routing = sources.build(&loaded.config)?;
     let aws_rules = routing.aws.as_ref().map_or(0, |aws| aws.rules().len());
+    let provider = sso_provider(&routing);
     reloader.reload(routing)?;
+    if let Some(requests) = sso_logins {
+        requests.set_provider(provider);
+    }
     switchboard.declare(defaults);
     if let Some(view) = view {
         view.set_policy(draft::policy_json(
@@ -1252,6 +1327,63 @@ fn reload(
         aws_rules,
         "reloaded config"
     );
+    Ok(())
+}
+
+fn sso_provider(routing: &credshim_mitm::Reload) -> Option<Arc<SsoProvider>> {
+    routing.aws.as_ref().and_then(|aws| aws.sso().cloned())
+}
+
+fn sso_login_requests(
+    config: &config::Config,
+    sources: &mut Sources,
+    upstream: &Upstream,
+) -> anyhow::Result<Option<Arc<LoginRequests>>> {
+    let Some(ntfy) = &config.ntfy else {
+        return Ok(None);
+    };
+    let store = sources.store()?;
+    let transport: Arc<dyn credshim_aws::sso::Transport> =
+        Arc::new(UpstreamTransport::new(upstream.clone()));
+    let ntfy = Ntfy::new(ntfy.server(), store.clone(), transport.clone())
+        .context("[ntfy] cannot be used")?;
+    if let Err(err) = ntfy.check() {
+        tracing::warn!(
+            error = %err,
+            "AWS SSO login requests fail until this is fixed; a person makes a topic with `credshim ntfy topic` in the admin session"
+        );
+    }
+    Ok(Some(Arc::new(LoginRequests::new(ntfy, store, transport))))
+}
+
+fn ntfy_topic(config_path: Option<&Path>) -> anyhow::Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "`credshim ntfy topic` prints the topic for a person to subscribe to on their phone, so it never passes through a pipe, a script or an agent (stdin is not a TTY); ask the person to run: {}",
+            handoff::Handoff::current().as_service("ntfy topic", config_path)
+        );
+    }
+    let loaded = load_config(config_path)?;
+    let server = loaded
+        .config
+        .ntfy
+        .as_ref()
+        .map_or(DEFAULT_NTFY_SERVER, |ntfy| ntfy.server())
+        .trim_end_matches('/')
+        .to_string();
+    let store = loaded.config.secrets()?.open()?;
+    let topic = credshim_aws::sso::store_new_topic(store.as_ref())?;
+    let mut stderr = std::io::stderr();
+    writeln!(
+        stderr,
+        "stored a new ntfy topic. In the ntfy app on your phone, subscribe to this topic on {server}:\n\n  {topic}\n\nKeep it to yourself: whoever knows it can send notifications that look like CredShim's. An older topic gets no more requests; unsubscribe from it. A running credshim uses the new topic from the next request."
+    )?;
+    if loaded.config.ntfy.is_none() {
+        writeln!(
+            stderr,
+            "the config has no [ntfy] section yet, so the proxy takes no login requests; add it and restart the service"
+        )?;
+    }
     Ok(())
 }
 

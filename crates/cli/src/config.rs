@@ -54,6 +54,21 @@ pub struct Config {
     pub aws_sso_roles: Vec<AwsSsoRoleSpec>,
     #[serde(default, rename = "aws_assume_role")]
     pub aws_assume_roles: Vec<AwsAssumeRoleSpec>,
+    pub ntfy: Option<NtfyConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NtfyConfig {
+    pub server: Option<String>,
+}
+
+impl NtfyConfig {
+    pub fn server(&self) -> &str {
+        self.server
+            .as_deref()
+            .unwrap_or(credshim_aws::sso::DEFAULT_NTFY_SERVER)
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -216,6 +231,7 @@ pub const SECTION_TOPICS: &[(&str, &str)] = &[
     ("aws_sso_session", AWS_SSO_TOPIC),
     ("aws_sso_role", AWS_SSO_TOPIC),
     ("aws_assume_role", AWS_ASSUME_TOPIC),
+    ("ntfy", crate::request::SSO_REQUEST_TOPIC),
 ];
 
 fn section_topic(section: &str) -> &'static str {
@@ -354,10 +370,28 @@ impl Config {
         note(&mut problems, aws_topic, aws);
         note(
             &mut problems,
+            crate::request::SSO_REQUEST_TOPIC,
+            self.check_ntfy(),
+        );
+        note(
+            &mut problems,
             crate::switches::TOPIC,
             crate::switches::defaults(self).map(drop),
         );
         problems
+    }
+
+    fn check_ntfy(&self) -> anyhow::Result<()> {
+        let Some(ntfy) = &self.ntfy else {
+            return Ok(());
+        };
+        credshim_aws::sso::check_server(ntfy.server())?;
+        if self.view.socket.is_none() {
+            anyhow::bail!(
+                "[ntfy] needs [view] socket: the developer user asks for a login through it"
+            );
+        }
+        Ok(())
     }
 
     fn check_env_names(&self) -> anyhow::Result<()> {
