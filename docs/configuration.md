@@ -91,7 +91,7 @@ Browsers read neither `HTTPS_PROXY` nor the CA from environment variables. They 
 
    ```js
    function FindProxyForURL(url, host) {
-     if (host === "staging.example.com") return "PROXY 127.0.0.1:8787";
+     if (host === "staging.example.com" || host === "credshim.test") return "PROXY 127.0.0.1:8787";
      return "DIRECT";
    }
    ```
@@ -103,6 +103,22 @@ Firefox keeps both in a profile: create a profile for this, set Settings → Net
 Chrome and Safari take the proxy from the system settings (Chrome also from `--proxy-pac-url`), which apply to every app of the user, and trust only CAs in the macOS keychain. Trusting the CA there is [step 3 of Go tools on macOS](troubleshooting.md#go-tools-on-macos), with the consequences listed there: every app of the developer user then trusts the development CA.
 
 The browser then gets the page signed in and never asks for a password. If it has credentials of its own stored for the site, it sends them, and the rule leaves the request alone.
+
+#### Checking the browser's settings
+
+`credshim doctor` checks the environment variables and command-line tools, not the browser. To check the browser, open `https://credshim.test/` in it. The proxy answers this host itself, and the name does not exist in DNS, so the page opens only through the proxy. The PAC file has to send it to the proxy too, as the one above does.
+
+| The browser shows | Meaning |
+|---|---|
+| `{"credshim":"doctor","via_proxy":true,…}`, with no certificate warning | The browser uses the proxy and trusts the CA |
+| A certificate warning | The browser uses the proxy but does not trust the CA. Do not click through it: the page then says `"ca_trusted":true` all the same |
+| The host is not found | The browser does not use the proxy for this host: the PAC file does not name it, or the setting is not in effect |
+| The proxy refuses the connection | The proxy is not running, or the address is wrong |
+
+Then open a page on the rule's host:
+
+- In the developer tools, the response has a `credshim-request-id` header, and the certificate is issued by `credshim development CA`. Without them, the request did not go through the proxy, or no rule names the host.
+- The request is `inject` in the audit log (`credshim dashboard`, or `credshim-svc tail`) when the rule put the real value in. `pass` means that it went through the proxy unchanged.
 
 ### Signing in with a form
 
