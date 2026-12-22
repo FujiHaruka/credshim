@@ -1,11 +1,12 @@
 use std::fmt;
 use std::sync::Arc;
 
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, MatchKind};
 use base64::Engine;
 use base64::engine::GeneralPurpose;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
+use credshim_verified::scrub::{self, Emitted, Match, Matcher};
 use http::{HeaderMap, HeaderValue};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use secrecy::{ExposeSecret, SecretString};
@@ -73,18 +74,7 @@ impl Scrubber {
     }
 
     pub fn scrub(&self, haystack: &[u8]) -> Option<Vec<u8>> {
-        let automaton = self.automaton.as_ref()?;
-        let mut matches = automaton.find_iter(haystack).peekable();
-        matches.peek()?;
-        let mut out = Vec::with_capacity(haystack.len());
-        let mut at = 0;
-        for found in matches {
-            out.extend_from_slice(&haystack[at..found.start()]);
-            out.extend_from_slice(&self.replacements[found.pattern().as_usize()]);
-            at = found.end();
-        }
-        out.extend_from_slice(&haystack[at..]);
-        Some(out)
+        scrub::scrub(self, haystack).map(|(clean, _)| clean)
     }
 
     pub fn scrub_headers(&self, headers: &mut HeaderMap) -> usize {
@@ -116,19 +106,31 @@ impl Scrubber {
             replaced: 0,
         }
     }
+}
 
-    fn held_tail(&self, bytes: &[u8]) -> usize {
-        self.patterns
-            .iter()
-            .map(|pattern| {
-                let longest = bytes.len().min(pattern.len() - 1);
-                (1..=longest)
-                    .rev()
-                    .find(|&len| bytes[bytes.len() - len..] == pattern[..len])
-                    .unwrap_or(0)
-            })
-            .max()
-            .unwrap_or(0)
+impl Matcher for Scrubber {
+    fn count(&self) -> usize {
+        self.patterns.len()
+    }
+
+    fn pattern(&self, k: usize) -> &[u8] {
+        &self.patterns[k]
+    }
+
+    fn replacement(&self, k: usize) -> &[u8] {
+        &self.replacements[k]
+    }
+
+    fn find(&self, haystack: &[u8], from: usize) -> Option<Match> {
+        let found = self
+            .automaton
+            .as_ref()?
+            .find(Input::new(haystack).range(from..))?;
+        Some(Match {
+            start: found.start(),
+            end: found.end(),
+            pattern: found.pattern().as_usize(),
+        })
     }
 }
 
@@ -204,40 +206,19 @@ impl fmt::Debug for ScrubStream {
 
 impl ScrubStream {
     pub fn push(&mut self, chunk: Bytes) -> Bytes {
-        let Some(automaton) = self.scrubber.automaton.as_ref() else {
-            return chunk;
-        };
-        if self.pending.is_empty() && automaton.find(chunk.as_ref()).is_none() {
-            let held = self.scrubber.held_tail(&chunk);
-            self.pending.extend_from_slice(&chunk[chunk.len() - held..]);
-            return chunk.slice(..chunk.len() - held);
+        let (emitted, replaced) = scrub::push(&*self.scrubber, &mut self.pending, &chunk);
+        self.replaced += replaced;
+        match emitted {
+            Emitted::Chunk(len) => chunk.slice(..len),
+            Emitted::Owned(bytes) => Bytes::from(bytes),
         }
-        let mut buffer = Zeroizing::new(std::mem::take(&mut *self.pending));
-        buffer.extend_from_slice(&chunk);
-        let hold_from = buffer.len() - self.scrubber.held_tail(&buffer);
-        let mut out = Vec::with_capacity(buffer.len());
-        let mut at = 0;
-        for found in automaton
-            .find_iter(buffer.as_slice())
-            .take_while(|found| found.start() < hold_from)
-        {
-            out.extend_from_slice(&buffer[at..found.start()]);
-            out.extend_from_slice(&self.scrubber.replacements[found.pattern().as_usize()]);
-            at = found.end();
-            self.replaced += 1;
-        }
-        let rest = &buffer[at..];
-        let held = self.scrubber.held_tail(rest);
-        out.extend_from_slice(&rest[..rest.len() - held]);
-        self.pending.extend_from_slice(&rest[rest.len() - held..]);
-        Bytes::from(out)
     }
 
     pub fn finish(&mut self) -> Bytes {
         let pending = Zeroizing::new(std::mem::take(&mut *self.pending));
-        match self.scrubber.scrub(&pending) {
-            Some(clean) => {
-                self.replaced += 1;
+        match scrub::scrub(&*self.scrubber, &pending) {
+            Some((clean, replaced)) => {
+                self.replaced += replaced;
                 Bytes::from(clean)
             }
             None => Bytes::copy_from_slice(&pending),
@@ -250,5 +231,61 @@ impl ScrubStream {
 
     pub fn scrubber(&self) -> &Scrubber {
         &self.scrubber
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slow_find(scrubber: &Scrubber, haystack: &[u8], from: usize) -> Option<(usize, usize)> {
+        (from..haystack.len()).find_map(|start| {
+            scrubber
+                .patterns
+                .iter()
+                .filter(|pattern| haystack[start..].starts_with(pattern))
+                .map(|pattern| (start, start + pattern.len()))
+                .max()
+        })
+    }
+
+    #[test]
+    fn the_automaton_finds_the_leftmost_longest_match_the_proofs_rely_on() {
+        let secrets = [
+            "abababab",
+            "babababa",
+            "ababababab",
+            "aabbaabbaabb",
+            "bbbbbbbb",
+        ]
+        .map(|secret| (SecretString::from(secret), "DUMMY"));
+        let scrubber = Scrubber::new(secrets.iter().map(|(secret, dummy)| (secret, *dummy)));
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut found = 0;
+        for _ in 0..20_000 {
+            let haystack: Vec<u8> = (0..24)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    if seed >> 63 == 0 { b'a' } else { b'b' }
+                })
+                .collect();
+            for from in [0, 1, 7] {
+                let fast = scrubber.find(&haystack, from);
+                found += usize::from(fast.is_some());
+                if let Some(fast) = &fast {
+                    assert_eq!(
+                        &haystack[fast.start..fast.end],
+                        scrubber.pattern(fast.pattern)
+                    );
+                }
+                assert_eq!(
+                    fast.map(|m| (m.start, m.end)),
+                    slow_find(&scrubber, &haystack, from)
+                );
+            }
+        }
+        assert!(found > 1_000, "{found}");
     }
 }

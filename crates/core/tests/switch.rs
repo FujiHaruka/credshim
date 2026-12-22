@@ -219,3 +219,19 @@ fn a_rule_off_by_default_says_so_in_its_switch() {
     };
     assert!(matches!(rules.decide(elsewhere, &parts), Decision::Deny(_)));
 }
+
+#[test]
+fn lowering_never_ends_a_disable_that_a_reload_made_the_default() {
+    let switches = switches();
+    let declare = |state| switches.declare(BTreeMap::from([("openai".to_string(), state)]));
+    switches
+        .set("openai", State::Off, Some(MINUTE * 60), None, at(0))
+        .unwrap();
+    declare(State::Off);
+
+    switches.lower("openai", None, None, at(1)).unwrap();
+    declare(State::On);
+
+    assert!(!switches.is_on("openai", false, at(2)));
+    assert!(switches.is_on("openai", false, at(60)));
+}

@@ -52,6 +52,8 @@ allow_paths = ["/v1/chat/completions", "/v1/embeddings"]"#,
     for path in [
         "/v1/chat/completions",
         "/v1/chat/completions/abc",
+        "/v1/chat/completions/100%25%20done",
+        "/v1/chat/completions/100%",
         "/v1/embeddings",
     ] {
         assert_eq!(
@@ -68,6 +70,11 @@ allow_paths = ["/v1/chat/completions", "/v1/embeddings"]"#,
         "/v1/chat/completions/.;/x",
         "/v1/chat/completions/%2e%2e/x",
         "/v1/chat%2fcompletions",
+        "/v1/chat/completions/..%3b/..%3b/organization",
+        "/v1/chat/completions/%252e%252e/%252e%252e/organization",
+        "/v1/chat/completions/%25252e%25252e/organization",
+        "/v1/chat/completions/%%32%65%%32%65/organization",
+        "/v1/chat/completions/x%252f..%252f..%252forganization",
     ] {
         assert_eq!(
             apply(&injector, Method::POST, path, true),
@@ -326,6 +333,47 @@ fn per_day_limit_resets_at_the_utc_day_boundary() {
         limiter
             .admit(rule, now, day + Duration::from_secs(86_400))
             .is_ok()
+    );
+}
+
+#[test]
+fn a_clock_that_steps_back_does_not_reset_the_day() {
+    let limiter = Limiter::default();
+    let rule = [("r", limits(None, Some(1), None))];
+    let now = Instant::now();
+    let day = |n: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(n * 86_400);
+
+    assert!(limiter.admit(rule, now, day(20_000)).is_ok());
+    assert!(limiter.admit(rule, now, day(19_999)).is_err());
+}
+
+#[test]
+fn an_earlier_instant_does_not_open_a_fuller_minute() {
+    let limiter = Limiter::default();
+    let rule = [("r", limits(Some(1), None, None))];
+    let start = Instant::now();
+    let wall = SystemTime::now();
+
+    assert!(
+        limiter
+            .admit(rule, start + Duration::from_secs(61), wall)
+            .is_ok()
+    );
+    assert!(limiter.admit(rule, start, wall).is_err());
+}
+
+#[test]
+fn a_rule_named_twice_is_counted_once() {
+    let limiter = Limiter::default();
+    let rule = ("r", limits(None, None, Some(1)));
+
+    let _held = limiter
+        .admit([rule, rule], Instant::now(), SystemTime::now())
+        .unwrap();
+    assert!(
+        limiter
+            .admit([rule], Instant::now(), SystemTime::now())
+            .is_err()
     );
 }
 

@@ -1,5 +1,7 @@
+use credshim_verified::decide;
 use http::request::Parts;
 
+use crate::policy;
 use crate::rule::{self, Attach, Location, Rule, RuleError, RuleSpec};
 use crate::scan;
 
@@ -123,72 +125,126 @@ pub(crate) fn decide<'r>(
     attach: bool,
 ) -> Decision<'r> {
     let rules: Vec<&'r Rule> = rules.into_iter().collect();
-    let mut edits: Vec<Edit<'r>> = Vec::new();
-    for &rule in &rules {
-        let Some(dummy) = rule.dummy() else {
-            continue;
-        };
-        let hits = scan::hits(dummy, parts);
-        if hits.is_empty() {
-            continue;
-        }
-        let mut bound = rule
-            .bindings()
-            .iter()
-            .filter(|binding| binding.applies_to(dest.host, dest.port, parts.uri.path()))
-            .peekable();
-        if bound.peek().is_none() {
-            return Decision::Deny(rule);
-        }
-        if !is_on(rule) {
-            return Decision::Off(rule);
-        }
-        for location in bound.flat_map(|binding| binding.locations()) {
-            let hit = hits.iter().any(|hit| hit.is_at(location));
-            let action = Action::Replace(location);
-            let seen = edits
+    let attach = attach && !sent_by_another_site(dest, parts);
+    let facts = rules
+        .iter()
+        .map(|rule| {
+            let hits = rule
+                .dummy()
+                .map_or_else(Vec::new, |dummy| scan::hits(dummy, parts));
+            let attaches = attach
+                && rule
+                    .attach()
+                    .is_some_and(|how| how.is_absent_from(&parts.headers));
+            facts(
+                rule,
+                parts,
+                !hits.is_empty(),
+                attaches,
+                &is_on,
+                |location| hits.iter().any(|hit| hit.is_at(location)),
+            )
+        })
+        .collect();
+    decided(&rules, facts, dest, parts, attach)
+}
+
+pub(crate) fn decide_in_body<'r>(
+    rule: &'r Rule,
+    location: &Location,
+    dest: Destination<'_>,
+    parts: &Parts,
+    overrides_method: bool,
+    is_on: impl Fn(&Rule) -> bool,
+) -> Decision<'r> {
+    let mut facts = facts(rule, parts, true, false, is_on, |held| held == location);
+    facts.methods_allowed &= !overrides_method;
+    decided(&[rule], vec![facts], dest, parts, false)
+}
+
+fn decided<'r>(
+    rules: &[&'r Rule],
+    facts: Vec<decide::Rule<'_>>,
+    dest: Destination<'_>,
+    parts: &Parts,
+    attach: bool,
+) -> Decision<'r> {
+    let to = decide::Destination {
+        host: dest.host.as_bytes(),
+        port: dest.port,
+        path: parts.uri.path().as_bytes(),
+    };
+    match decide::decide(&facts, &to, attach) {
+        decide::Decision::Pass => Decision::Pass,
+        decide::Decision::Deny(rule) => Decision::Deny(rules[rule]),
+        decide::Decision::Off(rule) => Decision::Off(rules[rule]),
+        decide::Decision::NotAllowed(rule) => Decision::NotAllowed(rules[rule]),
+        decide::Decision::Inject(edits) => Decision::Inject(
+            edits
                 .iter()
-                .any(|edit| std::ptr::eq(edit.rule, rule) && edit.action == action);
-            if hit && !seen {
-                edits.push(Edit { rule, action });
-            }
+                .filter_map(|edit| {
+                    let rule = rules[edit.rule];
+                    let action = match edit.action {
+                        decide::Action::Replace { location } => {
+                            Action::Replace(locations(rule)[location])
+                        }
+                        decide::Action::Attach => Action::Attach(rule.attach()?),
+                    };
+                    Some(Edit { rule, action })
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn locations(rule: &Rule) -> Vec<&Location> {
+    let mut distinct: Vec<&Location> = Vec::new();
+    for location in rule.bindings().iter().flat_map(|b| b.locations()) {
+        if !distinct.contains(&location) {
+            distinct.push(location);
         }
     }
-    if attach {
-        for &rule in &rules {
-            let Some(how) = rule.attach() else {
-                continue;
-            };
-            let replacing = edits.iter().any(|edit| std::ptr::eq(edit.rule, rule));
-            let bound = rule
-                .bindings()
+    distinct
+}
+
+fn facts<'r>(
+    rule: &'r Rule,
+    parts: &Parts,
+    has_dummy: bool,
+    attaches: bool,
+    is_on: impl Fn(&Rule) -> bool,
+    holds_dummy: impl Fn(&Location) -> bool,
+) -> decide::Rule<'r> {
+    let concerned = has_dummy || attaches;
+    let locations = locations(rule);
+    let bindings = rule
+        .bindings()
+        .iter()
+        .map(|binding| decide::Binding {
+            host: binding.host().as_bytes(),
+            port: binding.port(),
+            path_prefix: binding.path_prefix(),
+            spots: locations
                 .iter()
-                .any(|binding| binding.applies_to(dest.host, dest.port, parts.uri.path()));
-            if !replacing
-                && bound
-                && how.is_absent_from(&parts.headers)
-                && !sent_by_another_site(dest, parts)
-                && is_on(rule)
-            {
-                edits.push(Edit {
-                    rule,
-                    action: Action::Attach(how),
-                });
-            }
-        }
-    }
-    if let Some(edit) = edits.iter().find(|edit| {
-        !edit
-            .rule
-            .policy()
-            .allows(&parts.method, &parts.uri, &parts.headers)
-    }) {
-        return Decision::NotAllowed(edit.rule);
-    }
-    if edits.is_empty() {
-        Decision::Pass
-    } else {
-        Decision::Inject(edits)
+                .enumerate()
+                .filter(|(_, location)| binding.locations().contains(location))
+                .map(|(id, location)| decide::Spot {
+                    location: id,
+                    has_dummy: holds_dummy(location),
+                })
+                .collect(),
+        })
+        .collect();
+    let policy = rule.policy();
+    decide::Rule {
+        has_dummy,
+        bindings,
+        is_on: concerned && is_on(rule),
+        attaches,
+        methods_allowed: concerned
+            && policy.allows_method(&parts.method, &parts.uri, &parts.headers),
+        paths: policy.paths(),
+        path_overridden: policy::overrides_path(&parts.headers),
     }
 }
 

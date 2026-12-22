@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use credshim_verified::replace;
 use http::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use http::request::Parts;
 use http::uri::PathAndQuery;
@@ -374,26 +375,25 @@ impl Injector {
             if placement == Placement::Misplaced {
                 return Ok(BodyVerdict::Misplaced(name));
             }
-            if !self.is_on(rule.switch()) {
-                return Ok(BodyVerdict::Off {
-                    switch: rule.switch().name.clone(),
-                    rule: name,
-                });
-            }
-            let overrides = matches!(
-                placement,
-                Placement::Form {
-                    overrides_method: true,
-                    ..
+            let overrides = policy::overrides_method(&parts.uri, &parts.headers)
+                || matches!(
+                    placement,
+                    Placement::Form {
+                        overrides_method: true,
+                        ..
+                    }
+                );
+            let is_on = |rule: &Rule| self.is_on(rule.switch());
+            match rules::decide_in_body(rule, location, dest, parts, overrides, is_on) {
+                Decision::Inject(_) => {}
+                Decision::Off(_) => {
+                    return Ok(BodyVerdict::Off {
+                        switch: rule.switch().name.clone(),
+                        rule: name,
+                    });
                 }
-            );
-            if overrides
-                || policy::overrides_method(&parts.uri, &parts.headers)
-                || !rule
-                    .policy()
-                    .allows(&parts.method, &parts.uri, &parts.headers)
-            {
-                return Ok(BodyVerdict::NotAllowed(name));
+                Decision::NotAllowed(_) => return Ok(BodyVerdict::NotAllowed(name)),
+                Decision::Pass | Decision::Deny(_) => return Err(InjectError { rule: name }),
             }
             let secret = match rule.secret() {
                 SecretRef::Named(secret) => self.secrets.get(secret),
@@ -558,32 +558,30 @@ fn replace_in_query(parts: &mut Parts, param: &str, dummy: &str, secret: &[u8]) 
 }
 
 fn replace_in_form(body: &[u8], index: usize, secret: &str) -> Option<Zeroizing<Vec<u8>>> {
-    let mut out = Zeroizing::new(Vec::with_capacity(body.len() + secret.len() * 3));
-    for (at, raw) in body::form_pairs(body).enumerate() {
-        if at > 0 {
-            out.push(b'&');
-        }
-        if at != index {
-            out.extend_from_slice(raw);
-            continue;
-        }
-        let name = raw.split(|&b| b == b'=').next()?;
-        out.extend_from_slice(name);
-        out.push(b'=');
-        for piece in form_urlencoded::byte_serialize(secret.as_bytes()) {
-            out.extend_from_slice(piece.as_bytes());
-        }
+    let pairs: Vec<&[u8]> = body::form_pairs(body).take(index + 1).collect();
+    let (raw, earlier) = pairs.split_last().filter(|_| pairs.len() == index + 1)?;
+    let start: usize = earlier.iter().map(|pair| pair.len() + 1).sum();
+    let name = raw.split(|&b| b == b'=').next()?;
+    let mut value = Zeroizing::new(Vec::with_capacity(1 + secret.len() * 3));
+    value.push(b'=');
+    for piece in form_urlencoded::byte_serialize(secret.as_bytes()) {
+        value.extend_from_slice(piece.as_bytes());
     }
-    Some(out)
+    spliced(body, start + name.len(), start + raw.len(), &value)
 }
 
 fn replace_in_json(body: &[u8], at: usize, len: usize, secret: &str) -> Option<Zeroizing<Vec<u8>>> {
     let quoted = Zeroizing::new(serde_json::to_string(secret).ok()?);
     let escaped = quoted.get(1..quoted.len().checked_sub(1)?)?;
-    let mut out = Zeroizing::new(Vec::with_capacity(body.len() + escaped.len()));
-    out.extend_from_slice(body.get(..at)?);
-    out.extend_from_slice(escaped.as_bytes());
-    out.extend_from_slice(body.get(at + len..)?);
+    spliced(body, at, at.checked_add(len)?, escaped.as_bytes())
+}
+
+fn spliced(body: &[u8], from: usize, to: usize, with: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    if from > to || to > body.len() {
+        return None;
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() + with.len()));
+    replace::splice(body, from, to, with, &mut out);
     Some(out)
 }
 
@@ -595,16 +593,7 @@ fn follows_an_escape(value: &str, dummy: &str) -> bool {
 
 fn replace_all(haystack: &[u8], needle: &[u8], with: &[u8]) -> Zeroizing<Vec<u8>> {
     let mut out = Zeroizing::new(Vec::with_capacity(haystack.len() + with.len()));
-    let mut rest = haystack;
-    while let Some(at) = rest
-        .windows(needle.len())
-        .position(|window| window == needle)
-    {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(with);
-        rest = &rest[at + needle.len()..];
-    }
-    out.extend_from_slice(rest);
+    replace::replace_all(haystack, needle, with, &mut out);
     out
 }
 

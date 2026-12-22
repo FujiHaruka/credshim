@@ -7,10 +7,11 @@ use credshim_core::Scrubber;
 use libfuzzer_sys::fuzz_target;
 use secrecy::SecretString;
 
-const PATTERNS: [(&str, &str); 3] = [
+const PATTERNS: [(&str, &str); 4] = [
     ("sk-real-abcabc-123", "DUMMY-ONE"),
     ("abcabc-123-longer-token", "DUMMY-TWO"),
     ("aaaaaaaaaa", "DUMMY-THREE"),
+    ("-longer-t", "DUMMY-FOUR"),
 ];
 
 static SCRUBBER: LazyLock<Arc<Scrubber>> = LazyLock::new(|| {

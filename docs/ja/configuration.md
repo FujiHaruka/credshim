@@ -34,12 +34,12 @@ sudo $bin service reload
 | `host` | ○ | 宛先のホスト名（小文字、ポートなし） |
 | `extra_hosts` | | 同じダミーを受け付けるほかのホスト名。`port`・`path_prefix`・`inject`・許可リストは同じものを使う。GitHub の `api.github.com` と `uploads.github.com` のように、1つのトークンを複数のホストで使うサービス向け |
 | `port` | | 宛先のポート。既定は 443 |
-| `path_prefix` | | 宛先をこのパスの下に絞る（`/v1` なら `/v1/...` だけ） |
+| `path_prefix` | | 宛先をこのパスの下に絞る（`/v1` なら `/v1/...` だけ）。照合のしかたは `allow_paths` と同じ |
 | `secret` | ○ | 本物の値を入れる秘密ストアの名前。`credshim-svc secret set <名前>` で登録する |
 | `dummy` | ○（`without_dummy` なら省略可） | アプリに渡すダミー。24〜256文字の英数字と `-`・`.`・`_`・`~`。ほかのルールのダミーを含んだり、含まれたりしてはいけない |
 | `inject` | ○ | ダミーを探して差し替える場所。`header = "<ヘッダー名>"`（値の中のダミーだけを置き換えるので `Bearer <ダミー>` の形でよい）、`query = "<パラメーター名>"`、`basic = true`（Basic 認証）のうち1つ以上。`without_dummy` では、`basic` に `user = "<ユーザー名>"`、`header` に `prefix = "<前に付ける文字列>"` も書ける（[ダミーなしで付与する](#ダミーなしで付与する)）。または単独で、サインインのフォームのボディの1つの欄: `form = "<欄の名前>"` か `json = "<JSON ポインター>"` に `path = "<そのままのパス>"` を添える（[フォームでサインインする](#フォームでサインインする)） |
 | `allow_methods` | | 許可する HTTP メソッド。省略するとすべて |
-| `allow_paths` | | 許可するパス。前方一致で、パスの区切りの単位で照合する（`/v1/charges` は `/v1/charges/ch_1` に一致し、`/v1/chargesX` には一致しない）。省略するとすべて |
+| `allow_paths` | | 許可するパス。前方一致で、パスの区切りの単位で照合する（`/v1/charges` は `/v1/charges/ch_1` に一致し、`/v1/chargesX` には一致しない）。`.` や `..` のセグメント、`\`、エンコードされた `.`・`/`・`\`・`;`（`%2e`・`%2f`・`%5c`・`%3b`。`%252e` のように重ねてエンコードしたものも）を含むパスは、どれにも一致しない。省略するとすべて |
 | `limits` | | 回数の上限。`per_minute`・`per_day`・`concurrent`（同時に処理中のリクエスト数）。省略すると無制限 |
 | `env` | | `keys.env` にダミーを載せる環境変数名。`_KEY`・`_TOKEN`・`_SECRET`・`_PASSWORD` のどれかで終わる名前に限る。`dummy` が要る |
 | `base_url_prefix` | | [base URL モード](#base-url-モード) で使う接頭辞 |
@@ -280,7 +280,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8788/openai/v1 OPENAI_API_KEY=sk-credshim-opena
 
 `/etc/credshim/keys.env` には、使える base URL が `# base URL for openai: http://127.0.0.1:8788/openai` のようにコメントで入る。
 
-- 対応表に無いパス、`..` や `%2f` を含むパス、ループバック以外を名乗る Host は拒否する。
+- 対応表に無いパス、`..` や、`%2f` のようなエンコードされた区切りを含むパス、ループバック以外を名乗る Host は拒否する。
 - ダミーを含まないリクエストはそのまま上流へ転送する（本物は使わない）。
 
 ## OAuth
