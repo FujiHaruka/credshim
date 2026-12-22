@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use credshim_verified::{decide, path};
 use http::HeaderName;
 use http::header;
 use secrecy::SecretString;
@@ -237,17 +238,25 @@ impl Binding {
         self.port
     }
 
+    pub(crate) fn path_prefix(&self) -> Option<&[u8]> {
+        self.path_prefix.as_deref().map(str::as_bytes)
+    }
+
     pub fn locations(&self) -> &[Location] {
         &self.locations
     }
 
     pub(crate) fn applies_to(&self, host: &str, port: u16, path: &str) -> bool {
-        self.host.eq_ignore_ascii_case(host)
-            && self.port == port
-            && self
-                .path_prefix
-                .as_deref()
-                .is_none_or(|prefix| path_is_under(path, prefix))
+        decide::covers(
+            self.host.as_bytes(),
+            self.port,
+            self.path_prefix(),
+            &decide::Destination {
+                host: host.as_bytes(),
+                port,
+                path: path.as_bytes(),
+            },
+        )
     }
 }
 
@@ -643,32 +652,9 @@ pub fn is_valid_dummy(dummy: &str) -> bool {
 }
 
 pub(crate) fn is_clean_path_prefix(prefix: &str) -> bool {
-    prefix.starts_with('/')
-        && prefix.bytes().all(|b| b.is_ascii_graphic())
-        && !prefix.contains(['%', '?', '#', '\\'])
-        && !has_dot_segment(prefix)
-}
-
-fn has_dot_segment(path: &str) -> bool {
-    path.split('/').any(|segment| {
-        let name = segment.split(';').next().unwrap_or(segment);
-        name == "." || name == ".."
-    })
-}
-
-fn has_encoded_separator(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    ["%2e", "%2f", "%5c"]
-        .iter()
-        .any(|encoded| lower.contains(encoded))
+    path::is_clean_prefix(prefix.as_bytes())
 }
 
 pub(crate) fn path_is_under(path: &str, prefix: &str) -> bool {
-    if path.contains('\\') || has_dot_segment(path) || has_encoded_separator(path) {
-        return false;
-    }
-    match path.strip_prefix(prefix) {
-        Some(rest) => prefix.ends_with('/') || rest.is_empty() || rest.starts_with('/'),
-        None => false,
-    }
+    path::is_under(path.as_bytes(), prefix.as_bytes())
 }

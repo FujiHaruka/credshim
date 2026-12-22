@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use credshim_verified::switch::{self, Lowered};
 use serde::{Deserialize, Serialize};
 
 use crate::rule::Switch;
@@ -40,6 +41,15 @@ pub struct Override {
     pub until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+impl Override {
+    fn facts(&self) -> switch::Override {
+        switch::Override {
+            on: self.state == State::On,
+            until: self.until,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,8 +109,8 @@ impl Switches {
             .get(name)
             .copied()
             .unwrap_or(State::by_default(off_by_default));
-        let state = active(inner.overrides.get(name), now).map_or(default, |o| o.state);
-        state == State::On
+        let current = inner.overrides.get(name).map(Override::facts);
+        switch::is_on(default == State::On, current, unix_secs(now))
     }
 
     pub fn allows(&self, switch: &Switch) -> bool {
@@ -142,20 +152,27 @@ impl Switches {
     ) -> Result<Status, SwitchError> {
         let mut inner = self.lock();
         let default = inner.default_of(name)?;
-        if default == State::Off {
-            inner.overrides.remove(name);
-            return Ok(inner.status(name, default, now));
+        let until = match default {
+            State::On => deadline(name, default, State::Off, duration, now)?,
+            State::Off => 0,
+        };
+        let current = inner.overrides.get(name).map(Override::facts);
+        match switch::lower(default == State::On, current, until) {
+            Lowered::Keep => {}
+            Lowered::Clear => {
+                inner.overrides.remove(name);
+            }
+            Lowered::Off { until } => {
+                inner.overrides.insert(
+                    name.to_string(),
+                    Override {
+                        state: State::Off,
+                        until,
+                        reason: reason.map(clean_reason),
+                    },
+                );
+            }
         }
-        let until = deadline(name, default, State::Off, duration, now)?;
-        let kept = active(inner.overrides.get(name), now)
-            .filter(|current| current.state == State::Off && current.until >= until)
-            .cloned();
-        let next = kept.unwrap_or(Override {
-            state: State::Off,
-            until,
-            reason: reason.map(clean_reason),
-        });
-        inner.overrides.insert(name.to_string(), next);
         Ok(inner.status(name, default, now))
     }
 
@@ -230,12 +247,11 @@ fn deadline(
         default: default.name(),
         state: state.name(),
     })?;
-    if duration.as_secs() == 0 || duration > max {
-        return Err(SwitchError::BadDuration {
+    switch::deadline(unix_secs(now), duration.as_secs(), max.as_secs())
+        .filter(|_| duration <= max)
+        .ok_or_else(|| SwitchError::BadDuration {
             max: format_duration(max),
-        });
-    }
-    Ok(unix_secs(now) + duration.as_secs())
+        })
 }
 
 pub fn unix_secs(at: SystemTime) -> u64 {

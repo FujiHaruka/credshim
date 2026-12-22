@@ -1,8 +1,11 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use credshim_verified::decide;
+use credshim_verified::limit::{Caps, Over, Window};
 use http::{HeaderMap, Method, Uri};
 use serde::Deserialize;
 
@@ -16,7 +19,6 @@ const METHOD_OVERRIDES: [&str; 3] = [
 const METHOD_OVERRIDE_PARAM: &str = "_method";
 const PATH_OVERRIDES: [&str; 2] = ["x-original-url", "x-rewrite-url"];
 
-const MINUTE: Duration = Duration::from_secs(60);
 const DAY_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -30,6 +32,14 @@ pub struct Limits {
 impl Limits {
     fn is_unlimited(&self) -> bool {
         self.per_minute.is_none() && self.per_day.is_none() && self.concurrent.is_none()
+    }
+
+    fn caps(&self) -> Caps {
+        Caps {
+            per_minute: self.per_minute,
+            per_day: self.per_day,
+            concurrent: self.concurrent,
+        }
     }
 }
 
@@ -96,24 +106,34 @@ impl Policy {
     }
 
     pub fn allows(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
-        let method_ok = self.methods.as_ref().is_none_or(|methods| {
+        let path_ok = self.paths().is_none_or(|paths| {
+            decide::path_is_allowed(&paths, uri.path().as_bytes()) && !overrides_path(headers)
+        });
+        self.allows_method(method, uri, headers) && path_ok
+    }
+
+    pub(crate) fn allows_method(&self, method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+        self.methods.as_ref().is_none_or(|methods| {
             requested_methods(method, uri, headers)
                 .all(|requested| requested.is_some_and(|requested| methods.contains(&requested)))
-        });
-        let path_ok = self.paths.as_ref().is_none_or(|paths| {
-            paths
-                .iter()
-                .any(|prefix| rule::path_is_under(uri.path(), prefix))
-                && !PATH_OVERRIDES
-                    .iter()
-                    .any(|name| headers.contains_key(*name))
-        });
-        method_ok && path_ok
+        })
+    }
+
+    pub(crate) fn paths(&self) -> Option<Vec<&[u8]>> {
+        self.paths
+            .as_ref()
+            .map(|paths| paths.iter().map(String::as_bytes).collect())
     }
 
     pub fn limits(&self) -> Limits {
         self.limits
     }
+}
+
+pub(crate) fn overrides_path(headers: &HeaderMap) -> bool {
+    PATH_OVERRIDES
+        .iter()
+        .any(|name| headers.contains_key(*name))
 }
 
 pub(crate) fn overrides_method(uri: &Uri, headers: &HeaderMap) -> bool {
@@ -145,17 +165,38 @@ fn parse_method(value: &str) -> Option<Method> {
     Method::from_bytes(value.trim().to_ascii_uppercase().as_bytes()).ok()
 }
 
-#[derive(Debug, Default)]
-struct Window {
-    recent: VecDeque<Instant>,
-    day: u64,
-    today: u32,
+struct Usage {
+    window: Window,
     active: Arc<AtomicU32>,
 }
 
-#[derive(Debug, Default)]
+impl Default for Usage {
+    fn default() -> Self {
+        Self {
+            window: Window::new(),
+            active: Arc::default(),
+        }
+    }
+}
+
 pub struct Limiter {
-    windows: Mutex<HashMap<String, Window>>,
+    started: Instant,
+    usages: Mutex<HashMap<String, Usage>>,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            usages: Mutex::default(),
+        }
+    }
+}
+
+impl fmt::Debug for Limiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Limiter").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,65 +226,49 @@ impl Limiter {
         now: Instant,
         wall: SystemTime,
     ) -> Result<Permit, OverLimit> {
+        let mut seen = HashSet::new();
         let rules: Vec<(&str, Limits)> = rules
             .into_iter()
-            .filter(|(_, limits)| !limits.is_unlimited())
+            .filter(|(name, limits)| !limits.is_unlimited() && seen.insert(*name))
             .collect();
-        let day = wall
+        let since_epoch = wall
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs() / DAY_SECS);
-        let mut windows = self
-            .windows
+            .map_or(0, |elapsed| elapsed.as_secs());
+        let now = u64::try_from(now.saturating_duration_since(self.started).as_nanos())
+            .unwrap_or(u64::MAX);
+        let mut usages = self
+            .usages
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (name, limits) in &rules {
-            let window = windows.entry((*name).to_string()).or_default();
-            while window
-                .recent
-                .front()
-                .is_some_and(|at| now.saturating_duration_since(*at) >= MINUTE)
-            {
-                window.recent.pop_front();
-            }
-            if window.day != day {
-                window.day = day;
-                window.today = 0;
-            }
-            let over = |limit, retry_after| {
-                Err(OverLimit {
-                    rule: (*name).to_string(),
-                    limit,
-                    retry_after,
-                })
+            let usage = usages.entry((*name).to_string()).or_default();
+            let active = usage.active.load(Ordering::Acquire);
+            let over = usage
+                .window
+                .check(limits.caps(), now, since_epoch / DAY_SECS, active);
+            let (limit, retry_after) = match over {
+                None => continue,
+                Some(Over::PerDay) => (
+                    "per_day",
+                    Some(Duration::from_secs(DAY_SECS - since_epoch % DAY_SECS)),
+                ),
+                Some(Over::PerMinute { wait_nanos }) => {
+                    ("per_minute", Some(Duration::from_nanos(wait_nanos)))
+                }
+                Some(Over::Concurrent) => ("concurrent", None),
             };
-            if limits.per_day.is_some_and(|max| window.today >= max) {
-                let into_day = wall
-                    .duration_since(SystemTime::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs() % DAY_SECS);
-                return over("per_day", Some(Duration::from_secs(DAY_SECS - into_day)));
-            }
-            if let Some(max) = limits.per_minute
-                && window.recent.len() >= max as usize
-            {
-                let freed = window.recent[window.recent.len() - max as usize] + MINUTE;
-                return over("per_minute", Some(freed.saturating_duration_since(now)));
-            }
-            if limits
-                .concurrent
-                .is_some_and(|max| window.active.load(Ordering::Acquire) >= max)
-            {
-                return over("concurrent", None);
-            }
+            return Err(OverLimit {
+                rule: (*name).to_string(),
+                limit,
+                retry_after,
+            });
         }
         let mut permit = Permit::default();
         for (name, limits) in &rules {
-            let window = windows.get_mut(*name).expect("checked above");
-            if limits.per_minute.is_some() {
-                window.recent.push_back(now);
-            }
-            window.today = window.today.saturating_add(1);
-            window.active.fetch_add(1, Ordering::AcqRel);
-            permit.held.push(window.active.clone());
+            let usage = usages.get_mut(*name).expect("checked above");
+            usage.window.record(limits.caps());
+            usage.active.fetch_add(1, Ordering::AcqRel);
+            permit.held.push(usage.active.clone());
         }
         Ok(permit)
     }

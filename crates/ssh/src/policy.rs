@@ -1,3 +1,6 @@
+use std::fmt;
+
+use credshim_verified::ssh;
 use ssh_agent_lib::proto::extension::SessionBind;
 use ssh_agent_lib::proto::{PublicCredential, SignRequest};
 use ssh_agent_lib::ssh_encoding::{Decode, Encode};
@@ -8,26 +11,23 @@ use crate::rule::{SshRule, is_plain_name};
 
 pub const MAX_SESSION_ID_LEN: usize = 128;
 pub const UNPRINTABLE_USER: &str = "<invalid>";
-const SSH_MSG_USERAUTH_REQUEST: u8 = 50;
-const SERVICE: &str = "ssh-connection";
-const PUBLICKEY: &str = "publickey";
-const PUBLICKEY_HOSTBOUND: &str = "publickey-hostbound-v00@openssh.com";
 
-#[derive(Debug, Default)]
 pub struct Connection {
-    state: State,
+    binds: ssh::Connection,
 }
 
-#[derive(Debug, Default)]
-enum State {
-    #[default]
-    Unbound,
-    Bound {
-        host_key: KeyData,
-        session_id: Vec<u8>,
-    },
-    Forwarded,
-    Poisoned,
+impl Default for Connection {
+    fn default() -> Self {
+        Self {
+            binds: ssh::Connection::new(),
+        }
+    }
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -42,6 +42,17 @@ pub enum BindRefusal {
     Poisoned,
     #[error("the session bind could not be decoded")]
     Undecodable,
+}
+
+impl From<ssh::BindRefusal> for BindRefusal {
+    fn from(refusal: ssh::BindRefusal) -> Self {
+        match refusal {
+            ssh::BindRefusal::BadSignature => BindRefusal::BadSignature,
+            ssh::BindRefusal::Forwarded => BindRefusal::Forwarded,
+            ssh::BindRefusal::AlreadyBound => BindRefusal::AlreadyBound,
+            ssh::BindRefusal::Poisoned => BindRefusal::Poisoned,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +70,23 @@ pub enum Refusal {
     UnsupportedFlags,
     Limited,
     Off,
+}
+
+impl From<ssh::Refusal> for Refusal {
+    fn from(refusal: ssh::Refusal) -> Self {
+        match refusal {
+            ssh::Refusal::NoSessionBind => Refusal::NoSessionBind,
+            ssh::Refusal::BindFailed => Refusal::BindFailed,
+            ssh::Refusal::Forwarded => Refusal::Forwarded,
+            ssh::Refusal::HostKeyNotBound => Refusal::HostKeyNotBound,
+            ssh::Refusal::NotUserAuth => Refusal::NotUserAuth,
+            ssh::Refusal::SessionMismatch => Refusal::SessionMismatch,
+            ssh::Refusal::UserNotAllowed => Refusal::UserNotAllowed,
+            ssh::Refusal::KeyMismatch => Refusal::KeyMismatch,
+            ssh::Refusal::HostKeyMismatch => Refusal::HostKeyMismatch,
+            ssh::Refusal::UnsupportedFlags => Refusal::UnsupportedFlags,
+        }
+    }
 }
 
 impl Refusal {
@@ -103,34 +131,22 @@ impl Decision {
 
 impl Connection {
     pub fn bind(&mut self, bind: &SessionBind) -> Result<(), BindRefusal> {
-        let (next, result) = match std::mem::take(&mut self.state) {
-            State::Unbound => {
-                if bind.session_id.len() > MAX_SESSION_ID_LEN || bind.verify_signature().is_err() {
-                    (State::Poisoned, Err(BindRefusal::BadSignature))
-                } else if bind.is_forwarding {
-                    (State::Forwarded, Err(BindRefusal::Forwarded))
-                } else {
-                    (
-                        State::Bound {
-                            host_key: bind.host_key.clone(),
-                            session_id: bind.session_id.clone(),
-                        },
-                        Ok(()),
-                    )
-                }
-            }
-            State::Bound { .. } => (State::Poisoned, Err(BindRefusal::AlreadyBound)),
-            State::Forwarded => (State::Forwarded, Err(BindRefusal::Forwarded)),
-            State::Poisoned => (State::Poisoned, Err(BindRefusal::Poisoned)),
-        };
-        self.state = next;
-        result
+        let host_key = encoded(&bind.host_key);
+        let verified = host_key.is_some()
+            && bind.session_id.len() <= MAX_SESSION_ID_LEN
+            && bind.verify_signature().is_ok();
+        self.binds
+            .bind(ssh::Bind {
+                host_key: host_key.unwrap_or_default(),
+                session_id: bind.session_id.clone(),
+                verified,
+                forwarding: bind.is_forwarding,
+            })
+            .map_err(BindRefusal::from)
     }
 
     pub fn reject_undecodable_bind(&mut self) -> BindRefusal {
-        if !matches!(self.state, State::Forwarded) {
-            self.state = State::Poisoned;
-        }
+        self.binds.reject_undecodable();
         BindRefusal::Undecodable
     }
 
@@ -145,100 +161,48 @@ impl Connection {
             user: None,
             refusal: None,
         };
-        let refuse = |mut decision: Decision, refusal| {
-            decision.refusal = Some(refusal);
+        let Some((agent_key, public)) = key
+            .map(|index| &keys[index])
+            .and_then(|key| Some((key, encoded(&key.public)?)))
+        else {
+            decision.refusal = Some(Refusal::UnknownKey);
+            return decision;
+        };
+        let host_key = self.binds.host_key().ok();
+        decision.host_key = host_key.and_then(fingerprint);
+        let bound = host_key.filter(|_| {
             decision
-        };
-        let Some(index) = key else {
-            return refuse(decision, Refusal::UnknownKey);
-        };
-        let agent_key = &keys[index];
-        let (host_key, session_id) = match &self.state {
-            State::Unbound => return refuse(decision, Refusal::NoSessionBind),
-            State::Poisoned => return refuse(decision, Refusal::BindFailed),
-            State::Forwarded => return refuse(decision, Refusal::Forwarded),
-            State::Bound {
-                host_key,
-                session_id,
-            } => (host_key, session_id),
-        };
-        let fingerprint = host_key.fingerprint(HashAlg::Sha256);
-        decision.host_key = Some(fingerprint);
-        if !agent_key.rule.binds_host_key(&fingerprint) {
-            return refuse(decision, Refusal::HostKeyNotBound);
-        }
-        let Some(auth) = UserAuth::parse(&request.data) else {
-            return refuse(decision, Refusal::NotUserAuth);
-        };
-        decision.user = Some(if is_plain_name(&auth.user) {
-            auth.user.clone()
-        } else {
-            UNPRINTABLE_USER.to_string()
+                .host_key
+                .is_some_and(|fingerprint| agent_key.rule.binds_host_key(&fingerprint))
         });
-        if &auth.session_id != session_id {
-            return refuse(decision, Refusal::SessionMismatch);
-        }
-        if !agent_key.rule.allows_user(&auth.user) {
-            return refuse(decision, Refusal::UserNotAllowed);
-        }
-        if auth.algorithm != agent_key.public.algorithm().as_str()
-            || Some(auth.key_blob) != encoded(&agent_key.public)
-        {
-            return refuse(decision, Refusal::KeyMismatch);
-        }
-        if let Some(blob) = auth.host_key_blob
-            && Some(blob) != encoded(host_key)
-        {
-            return refuse(decision, Refusal::HostKeyMismatch);
-        }
-        if request.flags != 0 {
-            return refuse(decision, Refusal::UnsupportedFlags);
-        }
+        let users: Vec<&[u8]> = agent_key.rule.users().map(str::as_bytes).collect();
+        let algorithm = agent_key.public.algorithm();
+        let (auth, refusal) = self.binds.authorize(
+            &ssh::Request {
+                data: &request.data,
+                key: &public,
+                algorithm: algorithm.as_str().as_bytes(),
+                flags: request.flags,
+            },
+            bound,
+            &users,
+        );
+        decision.user = auth.map(|auth| {
+            std::str::from_utf8(auth.user)
+                .ok()
+                .filter(|user| is_plain_name(user))
+                .unwrap_or(UNPRINTABLE_USER)
+                .to_string()
+        });
+        decision.refusal = refusal.map(Refusal::from);
         decision
     }
 }
 
-struct UserAuth {
-    session_id: Vec<u8>,
-    user: String,
-    algorithm: String,
-    key_blob: Vec<u8>,
-    host_key_blob: Option<Vec<u8>>,
-}
-
-impl UserAuth {
-    fn parse(mut data: &[u8]) -> Option<Self> {
-        let reader = &mut data;
-        let session_id = Vec::<u8>::decode(reader).ok()?;
-        if u8::decode(reader).ok()? != SSH_MSG_USERAUTH_REQUEST {
-            return None;
-        }
-        let user = String::decode(reader).ok()?;
-        if String::decode(reader).ok()? != SERVICE {
-            return None;
-        }
-        let method = String::decode(reader).ok()?;
-        if u8::decode(reader).ok()? != 1 {
-            return None;
-        }
-        let algorithm = String::decode(reader).ok()?;
-        let key_blob = Vec::<u8>::decode(reader).ok()?;
-        let host_key_blob = match method.as_str() {
-            PUBLICKEY => None,
-            PUBLICKEY_HOSTBOUND => Some(Vec::<u8>::decode(reader).ok()?),
-            _ => return None,
-        };
-        if !reader.is_empty() || user.is_empty() {
-            return None;
-        }
-        Some(Self {
-            session_id,
-            user,
-            algorithm,
-            key_blob,
-            host_key_blob,
-        })
-    }
+fn fingerprint(host_key: &[u8]) -> Option<Fingerprint> {
+    KeyData::decode(&mut &host_key[..])
+        .ok()
+        .map(|key| key.fingerprint(HashAlg::Sha256))
 }
 
 fn encoded(key: &KeyData) -> Option<Vec<u8>> {

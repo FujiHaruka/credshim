@@ -48,6 +48,25 @@ fn every_chunking_yields_the_same_scrubbed_output() {
 }
 
 #[test]
+fn a_secret_inside_another_is_scrubbed_right_after_a_third_at_every_chunking() {
+    let s = scrubber(&[
+        ("first-secret-X", "DUMMY-A"),
+        ("inner-secret", "DUMMY-B"),
+        ("Xinner-secret-and-more", "DUMMY-C"),
+    ]);
+    let input = b"first-secret-Xinner-secret tail";
+    let whole = s.scrub(input).unwrap();
+    assert_eq!(whole, b"DUMMY-ADUMMY-B tail");
+    for size in 1..=input.len() {
+        assert_eq!(
+            stream_in_chunks(&s, input, size),
+            whole,
+            "chunk size {size}"
+        );
+    }
+}
+
+#[test]
 fn only_a_possible_prefix_is_held_back() {
     let s = scrubber(&[("sk-real-secret-1234", "DUMMY")]);
     let mut stream = s.stream();

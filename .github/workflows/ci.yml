@@ -37,6 +37,13 @@ jobs:
       - run: ./scripts/check-secret-exposure.sh
       - run: ./scripts/check-secret-exposure-selftest.sh
 
+  proofs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: ./scripts/verify-proofs.sh
+
   sdk-e2e:
     runs-on: ubuntu-latest
     steps:

@@ -17,6 +17,7 @@ credshim-oauth = { path = "crates/oauth" }
 credshim-testkit = { path = "crates/testkit" }
 credshim-ssh = { path = "crates/ssh" }
 credshim-aws = { path = "crates/aws" }
+credshim-verified = { path = "crates/verified" }
 
 aho-corasick = "1"
 anyhow = "1"

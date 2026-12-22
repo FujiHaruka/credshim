@@ -160,8 +160,8 @@ impl SshRule {
         }
     }
 
-    pub fn allows_user(&self, user: &str) -> bool {
-        self.users.iter().any(|allowed| allowed == user)
+    pub fn users(&self) -> impl Iterator<Item = &str> {
+        self.users.iter().map(String::as_str)
     }
 }
 

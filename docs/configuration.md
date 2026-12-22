@@ -34,12 +34,12 @@ sudo $bin service reload
 | `host` | yes | Destination host name (lowercase, no port) |
 | `extra_hosts` | | More host names that take the same dummy, with the same `port`, `path_prefix`, `inject`, and allow lists. For a service that splits one token across hosts, such as GitHub's `api.github.com` and `uploads.github.com` |
 | `port` | | Destination port. Default 443 |
-| `path_prefix` | | Limits the destination to paths under this prefix (with `/v1`, only `/v1/...`) |
+| `path_prefix` | | Limits the destination to paths under this prefix (with `/v1`, only `/v1/...`). Paths are matched as in `allow_paths` |
 | `secret` | yes | Name in the secret store that holds the real value. Register it with `credshim-svc secret set <name>` |
 | `dummy` | yes, unless `without_dummy` | Dummy given to the app. 24 to 256 characters: letters, digits, `-`, `.`, `_`, and `~`. It must not contain, or be contained in, another rule's dummy |
 | `inject` | yes | Where to look for the dummy and replace it. One or more of `header = "<header name>"` (only the dummy inside the value is replaced, so `Bearer <dummy>` works), `query = "<parameter name>"`, and `basic = true` (Basic authentication). With `without_dummy`, also `user = "<user name>"` for `basic` and `prefix = "<text>"` for `header` ([Attaching without a dummy](#attaching-without-a-dummy)). Or, alone, one field in the body of a sign-in form: `form = "<field name>"` or `json = "<JSON pointer>"` with `path = "<exact path>"` ([Signing in with a form](#signing-in-with-a-form)) |
 | `allow_methods` | | Allowed HTTP methods. All if omitted |
-| `allow_paths` | | Allowed paths. Prefix match on path segment boundaries (`/v1/charges` matches `/v1/charges/ch_1` and does not match `/v1/chargesX`). All if omitted |
+| `allow_paths` | | Allowed paths. Prefix match on path segment boundaries (`/v1/charges` matches `/v1/charges/ch_1` and does not match `/v1/chargesX`). A path with `.` or `..` segments, `\`, or an encoded `.`, `/`, `\`, or `;` (`%2e`, `%2f`, `%5c`, `%3b`, also when encoded more than once, as in `%252e`) matches nothing. All if omitted |
 | `limits` | | Request count limits: `per_minute`, `per_day`, and `concurrent` (requests in progress at the same time). No limit if omitted |
 | `env` | | Environment variable name that carries the dummy in `keys.env`. The name must end in `_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD`. Needs `dummy` |
 | `base_url_prefix` | | Prefix used in [base URL mode](#base-url-mode) |
@@ -280,7 +280,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8788/openai/v1 OPENAI_API_KEY=sk-credshim-opena
 
 `/etc/credshim/keys.env` lists the available base URLs as comments, such as `# base URL for openai: http://127.0.0.1:8788/openai`.
 
-- The proxy rejects paths that are not in the mapping, paths that contain `..` or `%2f`, and a Host that names anything other than loopback.
+- The proxy rejects paths that are not in the mapping, paths that contain `..` or an encoded separator such as `%2f`, and a Host that names anything other than loopback.
 - A request that contains no dummy is forwarded upstream as is (the real value is not used).
 
 ## OAuth

@@ -70,6 +70,8 @@ fn paths_that_could_climb_out_of_a_prefix_never_resolve() {
         "/openai/./v1",
         "/openai/..;/anthropic",
         "/openai/%2e%2e/anthropic",
+        "/openai/..%3b/anthropic",
+        "/openai/%252e%252e/anthropic",
         "/openai%2f..%2fanthropic",
         "/openai/%2F",
         "/openai\\..\\anthropic",
