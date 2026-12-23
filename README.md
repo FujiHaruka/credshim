@@ -43,7 +43,7 @@ See the [threat model](docs/threat-model.md) for details.
 Get the binary.
 
 ```sh
-v=0.17.0
+v=0.18.0
 target=aarch64-apple-darwin   # on Linux, x86_64-unknown-linux-gnu or aarch64-unknown-linux-gnu
 curl -fsSL "https://github.com/FujiHaruka/credshim/releases/download/v$v/credshim-$v-$target.tar.gz" | tar -xzf - credshim
 mkdir -p ~/.local/bin && mv credshim ~/.local/bin/   # put it somewhere on PATH
@@ -126,6 +126,7 @@ When a request fails, CredShim's response says why and which command shows more.
 - [AWS](docs/aws.md): static access keys and IAM Identity Center (SSO)
 - [SSH agent](docs/ssh.md)
 - [GitHub CLI (gh)](docs/github.md): a fine-grained token for `gh`, and replacing an existing `gh` login
+- [1Password items with a record](docs/onepassword.md): for tasks that need the value itself, with every read recorded
 - [Container isolation](docs/container.md)
 - [Troubleshooting](docs/troubleshooting.md): `credshim doctor`, refused requests, Go tools on macOS
 - [Coding agents](docs/agents.md): what an agent holds, what to do when a request fails, a note for the agent's instructions

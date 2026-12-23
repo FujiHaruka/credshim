@@ -36,6 +36,7 @@ https://fujiharuka.github.io/credshim/ja/agent-setup.md に従って、このマ
 - プロジェクト（作業しているリポジトリと、人が挙げたもの）が呼ぶ API。依存関係のファイルにある SDK（`openai`、`anthropic` か `@anthropic-ai/sdk`、`@google/genai`、`boto3` か `@aws-sdk/*` など）、コード中の base URL、コードが呼ぶパス。
 - 使われている認証情報の名前（値は見ない）。たとえば `env | cut -d= -f1 | grep -E '_(KEY|TOKEN|SECRET|PASSWORD)$'`、各プロジェクトで `grep -ohE '^[A-Za-z_]+_(KEY|TOKEN|SECRET|PASSWORD)=' .env*`。
 - AWS のプロファイル名（`grep '^\[' ~/.aws/config`）と、SSO を使っているか。プロジェクトが `aws eks get-token` で使う EKS クラスタ（kubeconfig の `exec` や、Terraform の kubernetes・helm・kubectl プロバイダの `exec` ブロック）の名前。ルールの `eks_clusters` に書く（[Amazon EKS](aws.md#amazon-eks)）。それらのプロファイルからプロジェクトが引き受けるロール（Terraform の AWS プロバイダの `assume_role` ブロック、`~/.aws/config` の `role_arn`、`aws eks get-token` の `--role-arn`）の ARN と、どのプロファイルから引き受けるか。それぞれ `[[aws_assume_role]]` に書く（[AssumeRole で引き受けるロール](aws.md#assumerole-で引き受けるロール)）。プロジェクトや本人が `aws ssm start-session` を使うか（データベースへのポートフォワードなど）。使うなら、`services` や `operations` を書くルールには `ssmmessages` と `ssmmessages:OpenDataChannel` も要る（[Session Manager](aws.md#session-managerssm)）。SSH を使う git のリモート（`git remote -v`）。`gh` にログインしているか（`grep -E '^[^ #]' ~/.config/gh/hosts.yml` でホストが並ぶ。ファイルには本物のトークンが入っていることがあるので残りは読まず、`gh auth token` も実行しない）。
+- プロジェクトのスクリプトやドキュメントが 1Password の `op` を呼ぶ場所（`grep -rn "op read\|op item get\|op://"`）。`op` は実行しない。API の認証に使う値はルールにし、値そのものが作業に要るものは `[[op_item]]` にする（[記録を残して 1Password の項目を渡す](onepassword.md)）。
 
 CredShim を入れる前に設定を書いて確かめるには、[お試し構成](README.md#お試し構成) と同じようにリリースのバイナリを落とすが、`PATH` には移さず自分のディレクトリ（`~/.cache/credshim-setup` など）に置き、そのパスで呼ぶ。使うのは `docs`・`preset`・`config check` だけ。CredShim が入っていれば、入っているバイナリを使う。
 
@@ -74,6 +75,7 @@ credshim config check draft.toml
    - その `review` のコマンド。管理者のセッションで、[変数](install.md#変数を決める) を決めてから打つ。
    - `review` が端末に表示する「Where it lets each real key go」の表を読み、`!!` の付いた行をすべて確かめ、そのあとで `y` と答えてほしいという依頼。続けて新しいキーを尋ね、SSH の鍵を作り、設定を反映して再読み込みする。
    - 下書きに AWS SSO のセッションがあれば、`aws sso login` のコマンド。`review` も最後に表示する。以後のログインを、エージェントが頼んだときにスマートフォンで許可したいなら、`credshim docs aws#letting-agents-ask-for-a-login` を案内する。
+   - 下書きに 1Password の項目があれば、`op import` のコマンド。`review` も最後に表示する。人が管理者のセッションで、`sudo` を付けずに実行する。
 
    表はメッセージに入れない。人が読むのは、`review` がプロキシの写しについて表示する表。
 

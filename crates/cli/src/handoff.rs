@@ -40,6 +40,10 @@ impl Handoff {
         }
     }
 
+    pub fn as_person(&self, args: &str) -> String {
+        format!("{} {args}", shell_word(&self.exe.display().to_string()))
+    }
+
     pub fn installed(&self) -> bool {
         self.installed
     }

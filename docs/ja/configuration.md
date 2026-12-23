@@ -160,7 +160,7 @@ JSON を送るサインインでは、欄を JSON ポインターで指定する
 
 | すぐ反映される | 再起動が要る（`sudo $bin service install`。処理中の接続は切れる） |
 | --- | --- |
-| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、`[view]`、`[ntfy]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
+| `[[rule]]`、`[scrub]`、AWS（`[aws]`、`[[aws_key]]`、`[[aws_sso_session]]`、`[[aws_sso_role]]`、`[[aws_assume_role]]`）、1Password の項目（`[[op_item]]`） | `[listen]`、`[ca]`、`[secrets]`、`[audit]`、`[status]`、`[view]`、`[ntfy]`、SSH（`[ssh]`、`[[ssh_key]]`）、OAuth（`[[oauth]]`、`[vault]`、`[limits]`） |
 
 ## プリセットを自分で足す
 
@@ -190,7 +190,7 @@ credshim config check draft.toml                     # 誰でも: 行き先の�
 credshim propose draft.toml --note "アプリがモデル一覧を使う"
 ```
 
-- 提案に書けるのは `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_session]]`・`[[aws_sso_role]]`・`[[aws_assume_role]]`。設定にある名前と同じ名前の項目は、それを丸ごと置き換え、それ以外の項目は足す。`[secrets]` や `[view]` などほかのセクションは、管理者が設定そのものを編集する。ルールの削除は提案にできない。管理者が設定を編集する。
+- 提案に書けるのは `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_session]]`・`[[aws_sso_role]]`・`[[aws_assume_role]]`・`[[op_item]]`（[1Password の項目](onepassword.md)）。設定にある名前と同じ名前の項目は、それを丸ごと置き換え、それ以外の項目は足す。`[secrets]` や `[view]` などほかのセクションは、管理者が設定そのものを編集する。ルールの削除は提案にできない。管理者が設定を編集する。
 - プロキシは提案を設定全体と合わせて確かめ、読み込めない提案は、すべての問題とその節を示して断る。開発ユーザーが書けない場所に写しを持つので、あとで下書きを変えても何も変わらない。管理者が見るのは、提案されたそのもの。
 - `propose` は行き先の表を表示し、置き換える項目を挙げ、最後に管理者が打つコマンドを1つ示す。ダッシュボードは待っている提案を「Proposals」のタブに並べる。同時に待てるのは20件まで、1件は 32 KiB まで。
 - 提案は、その ID、挙げたルール、提案した uid とともに監査ログに残る。
@@ -213,7 +213,7 @@ sudo $bin review 1a2b3c4d --reject                   # 1つを捨てる
 
 ## スイッチ
 
-どのルールも、設定を書き換えたりリロードしたりせずに、期限付きでオフやオンにできる。対象は `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_role]]`・`[[aws_assume_role]]` で、スイッチの名前はルールの名前と同じ。`[[aws_assume_role]]` には `off_by_default` がなく、誰かがオフにするまでオン。`off_by_default = true` のルールは、管理者がオンにするまでオフ。本番のキーや管理者のロールのように、人が決めたときだけ使わせたい鍵に使う。それ以外のルールは、誰かがオフにするまでオン。
+どのルールも、設定を書き換えたりリロードしたりせずに、期限付きでオフやオンにできる。対象は `[[rule]]`・`[[oauth]]`・`[[ssh_key]]`・`[[aws_key]]`・`[[aws_sso_role]]`・`[[aws_assume_role]]`・`[[op_item]]` で、スイッチの名前はルールの名前と同じ。`[[aws_assume_role]]` には `off_by_default` がなく、誰かがオフにするまでオン。`off_by_default = true` のルールは、管理者がオンにするまでオフ。本番のキーや管理者のロールのように、人が決めたときだけ使わせたい鍵に使う。それ以外のルールは、誰かがオフにするまでオン。
 
 ```sh
 # 管理者のセッション: 普段はオフのルールをオンにする（最長 24h）
@@ -317,7 +317,7 @@ max_token_body_bytes = 65536                            # 省略できる。ト�
 | `keychain` | macOS のキーチェーン（サービス名は既定で `credshim`） | お試し構成の macOS |
 | `command` | 外部コマンドの標準出力（`command = ["...", "{name}"]`、`{name}` は秘密の名前）。読み取り専用で、登録は外部のツールで行う | |
 
-`credshim-svc secret list` で、登録した秘密の名前と更新時刻を見られる（値は出ない）。値を取り出すコマンドは無い。
+`credshim-svc secret list` で、登録した秘密の名前と更新時刻を見られる（値は出ない）。保存した秘密の値を取り出すコマンドは無い。渡すのは、読んでよいものとして登録した 1Password の項目だけで、記録が残る（[1Password の項目](onepassword.md)）。
 
 ## 監査ログと状態
 

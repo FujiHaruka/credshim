@@ -38,6 +38,8 @@ CredShim の失敗は、どれも詳しく見る方法を示す。CredShim が�
 
 CredShim が持っていないキーが作業に要るときは、パスワードマネージャー（`op read`、`op item get --reveal` など）やほかの場所から本物の値を読まない。代わりに、CredShim にキーを登録するよう人に頼む。プリセットのある API（`credshim preset` が一覧を出す）なら `credshim add <プリセット>` を人に渡し、それ以外は上の手順でルールを提案する。そのあとはそのダミーを使う。
 
+CI の設定に入れる秘密鍵のように、値そのものが作業に要り、ダミーを付けたリクエストでは代われないときは、`credshim op read` で読む。読み取りは記録される。項目が登録されていなければ `[[op_item]]` を提案し、`propose` と `review` が表示するコマンドを人に渡す。作業に要る欄だけを読み、値を表示したり、ほかの場所に書いたりしない（`credshim docs onepassword`）。
+
 サインインのルールがあるサイトにサインインするときは、ルールが名指す欄にルールのダミーを入力するか、その欄に入れて送る。欄とパスは `/etc/credshim/policy.txt` のルールに出ている（`credshim docs configuration#signing-in-with-a-form`）。
 
 AWS へのリクエストが `CredShimSsoLoginRequired` で失敗し、メッセージが `credshim aws sso request` を示しているときは、`credshim aws sso request <session> --wait` を実行し、人に「ntfy の通知からスマートフォンでログインを許可して」と伝える。ログインのリンクを自分で人に送ったり、ほかの方法でログインを始めたりはしない（`credshim docs aws#letting-agents-ask-for-a-login`）。
@@ -63,7 +65,8 @@ AWS へのリクエストが `CredShimSsoLoginRequired` で失敗し、メッセ
   表示された `review` のコマンドを私に渡す。
 - パスワードマネージャー（`op read`、`op item get --reveal`）やほかの場所から本物のキーを読まない。
   CredShim が持っていないキーが要るときは、登録を私に頼む。プリセットなら `credshim add <プリセット>`
-  を私に渡し、それ以外はルールを提案する。
+  を私に渡し、それ以外はルールを提案する。値そのものが要るときだけ、登録した項目を
+  `credshim op read` で読む（`credshim docs onepassword`）。
 - サインインのルールがあるサイトには、policy.txt が示す欄にルールのダミーを入れてサインインする。
 - `credshim docs` で、このバージョンの CredShim のドキュメントを読める。
 ```

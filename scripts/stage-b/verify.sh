@@ -112,6 +112,10 @@ if [[ -S $view/view.sock && -x $bin ]]; then
     refused_with 'is for the admin' propose "$scratch/view.toml"
   check "credshim review, which writes the service's config, needs root" \
     refused_with 'run it with sudo' review
+  check "credshim op read hands out no item that is not registered" \
+    refused_with 'is not registered with CredShim' op read op://credshim-verify/none/password
+  check "credshim op import needs a person at a terminal" \
+    bash -c '! "$1" op import --all </dev/null >/dev/null 2>&1' _ "$bin"
   rm -rf "$scratch"
 fi
 check "public CA certificate is readable" test -r "$public/ca.pem"

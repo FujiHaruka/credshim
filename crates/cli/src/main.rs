@@ -10,6 +10,7 @@ mod env;
 mod handoff;
 mod harden;
 mod leftovers;
+mod op;
 mod preset;
 mod request;
 mod review;
@@ -344,6 +345,10 @@ enum Command {
         #[command(subcommand)]
         command: AwsCommand,
     },
+    #[command(
+        about = "Read registered 1Password items with a record of each read, in place of 1Password's op"
+    )]
+    Op(op::OpArgs),
     #[command(about = "Set up the ntfy topic that carries AWS SSO login requests to a phone")]
     Ntfy {
         #[command(subcommand)]
@@ -596,6 +601,12 @@ const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("aws sso request", request::SSO_REQUEST_TOPIC),
     ("ntfy", request::SSO_REQUEST_TOPIC),
     ("aws eks", eks::TOPIC),
+    ("op", op::TOPIC),
+    ("op import", op::IMPORT_TOPIC),
+    ("op store", op::IMPORT_TOPIC),
+    ("op plan", op::IMPORT_TOPIC),
+    ("op remove", op::IMPORT_TOPIC),
+    ("op log", op::LOG_TOPIC),
 ];
 
 fn command_topic(path: &str) -> &'static str {
@@ -902,6 +913,10 @@ async fn dispatch(command: Command) -> anyhow::Result<()> {
                         },
                 },
         } => request::sso_login(&session, wait, socket, config).await,
+        Command::Op(args) => {
+            init_logging(None)?;
+            op::run(args).await
+        }
         Command::Ntfy {
             command: NtfyCommand::Topic { config },
         } => {
@@ -1194,6 +1209,16 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     }
     proxy_config.guide = guide;
     switchboard.declare(switch_defaults);
+    let op_items = Arc::new(op::Broker::new(
+        switchboard.switches(),
+        config
+            .audit
+            .path
+            .as_deref()
+            .map(op::AuditLog::open)
+            .transpose()?,
+    ));
+    serve_op_items(&op_items, &config, &mut sources)?;
     let _status = config
         .status
         .socket
@@ -1230,7 +1255,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             if let Some(requests) = &sso_logins {
                 view = view.with_sso_logins(requests.clone(), tokio::runtime::Handle::current());
             }
-            let view = Arc::new(view);
+            let view = Arc::new(view.with_op_items(op_items.clone()));
             view.set_policy(draft::policy_json(
                 &config,
                 &policy_marks(loaded.source.as_deref()),
@@ -1261,7 +1286,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         &reloader,
                         &loaded.table,
                         &switchboard,
-                        view.as_ref().map(|(view, _)| view.as_ref()),
+                        view.as_ref().map(|(view, _)| (view.as_ref(), op_items.as_ref())),
                         sso_logins.as_deref(),
                     )
                 });
@@ -1277,7 +1302,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         &reloader,
                         &loaded.table,
                         &switchboard,
-                        view.as_ref().map(|(view, _)| view.as_ref()),
+                        view.as_ref().map(|(view, _)| (view.as_ref(), op_items.as_ref())),
                         sso_logins.as_deref(),
                     )
                 });
@@ -1291,13 +1316,27 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
     Ok(())
 }
 
+fn serve_op_items(
+    broker: &op::Broker,
+    config: &config::Config,
+    sources: &mut Sources,
+) -> anyhow::Result<()> {
+    let store = if config.op_items.is_empty() {
+        None
+    } else {
+        Some(sources.store()?)
+    };
+    broker.serve(config.op_items.clone(), store);
+    Ok(())
+}
+
 fn reload(
     config_path: Option<&Path>,
     sources: &mut Sources,
     reloader: &Reloader,
     running: &toml::Table,
     switchboard: &Switchboard,
-    view: Option<&credshim_mitm::View>,
+    view: Option<(&credshim_mitm::View, &op::Broker)>,
     sso_logins: Option<&LoginRequests>,
 ) -> anyhow::Result<()> {
     let loaded = load_config(config_path)?;
@@ -1310,7 +1349,8 @@ fn reload(
         requests.set_provider(provider);
     }
     switchboard.declare(defaults);
-    if let Some(view) = view {
+    if let Some((view, op_items)) = view {
+        serve_op_items(op_items, &loaded.config, sources)?;
         view.set_policy(draft::policy_json(
             &loaded.config,
             &policy_marks(loaded.source.as_deref()),

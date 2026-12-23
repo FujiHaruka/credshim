@@ -2,8 +2,9 @@
 //! switches, the rules, the dummy keys, the pending proposals and the audit log), and the changes
 //! that are harmless whoever makes them: turning a switch off, adding a preset rule with a new
 //! secret, proposing a change for the admin to review, and asking for an AWS SSO login that a person
-//! allows from a notification only the proxy can send. It has no request that turns a switch on or
-//! applies a proposal: those stay with the admin.
+//! allows from a notification only the proxy can send. The one request it answers with real values is
+//! `OpRead`, for the 1Password items the admin registered, after the read is in the audit log. It has
+//! no request that turns a switch on or applies a proposal: those stay with the admin.
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -20,9 +21,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 use crate::audit::{Counts, Stats};
 use crate::handover::Handover;
+use crate::op::{Client, OpField, OpItemInfo, OpItems, OpReadRequest};
 use crate::switchboard::Switchboard;
 
 const REQUEST_WAIT: Duration = Duration::from_millis(500);
@@ -76,6 +79,8 @@ pub enum ViewRequest {
         #[serde(default)]
         start: bool,
     },
+    OpItems,
+    OpRead(OpReadRequest),
 }
 
 fn default_last() -> usize {
@@ -124,6 +129,13 @@ pub enum ViewAnswer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    OpItems {
+        items: Vec<OpItemInfo>,
+    },
+    OpItem {
+        item: OpItemInfo,
+        fields: Vec<OpField>,
+    },
     Error {
         error: String,
     },
@@ -153,6 +165,7 @@ pub struct View {
     clients: Vec<u32>,
     changes: Option<Arc<dyn Changes>>,
     sso_logins: Option<(Arc<LoginRequests>, tokio::runtime::Handle)>,
+    op: Option<Arc<dyn OpItems>>,
 }
 
 impl View {
@@ -165,7 +178,13 @@ impl View {
             clients: Vec::new(),
             changes: None,
             sso_logins: None,
+            op: None,
         }
+    }
+
+    pub fn with_op_items(mut self, items: Arc<dyn OpItems>) -> Self {
+        self.op = Some(items);
+        self
     }
 
     pub fn with_sso_logins(
@@ -202,8 +221,17 @@ impl View {
             .clone()
     }
 
-    pub fn answer(&self, by: u32, request: ViewRequest) -> ViewAnswer {
+    pub fn answer(&self, client: Client, request: ViewRequest) -> ViewAnswer {
+        let by = client.uid;
         match request {
+            ViewRequest::OpItems => match &self.op {
+                Some(op) => op.list(),
+                None => no_op_items(),
+            },
+            ViewRequest::OpRead(request) => match &self.op {
+                Some(op) => op.read(client, request),
+                None => no_op_items(),
+            },
             ViewRequest::Overview => ViewAnswer::Overview {
                 now: SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
@@ -314,6 +342,12 @@ fn sso_login_answer(status: LoginRequestStatus) -> ViewAnswer {
     }
 }
 
+fn no_op_items() -> ViewAnswer {
+    ViewAnswer::Error {
+        error: "this proxy serves no 1Password items".to_string(),
+    }
+}
+
 fn no_changes() -> ViewAnswer {
     ViewAnswer::Error {
         error: "this proxy takes no config changes through its view socket".to_string(),
@@ -398,8 +432,11 @@ pub fn serve_view(path: &Path, view: Arc<View>) -> io::Result<JoinHandle<()>> {
                 tokio::time::sleep(crate::proxy::ACCEPT_RETRY_DELAY).await;
                 continue;
             };
-            let by = match stream.peer_cred() {
-                Ok(peer) if view.admits(peer.uid(), own) => peer.uid(),
+            let client = match stream.peer_cred() {
+                Ok(peer) if view.admits(peer.uid(), own) => Client {
+                    uid: peer.uid(),
+                    pid: peer.pid(),
+                },
                 Ok(peer) => {
                     tracing::warn!(
                         uid = peer.uid(),
@@ -418,14 +455,14 @@ pub fn serve_view(path: &Path, view: Arc<View>) -> io::Result<JoinHandle<()>> {
             };
             let view = view.clone();
             tokio::spawn(async move {
-                serve_one(stream, by, &view).await;
+                serve_one(stream, client, &view).await;
                 drop(slot);
             });
         }
     }))
 }
 
-async fn serve_one(mut stream: UnixStream, by: u32, view: &Arc<View>) {
+async fn serve_one(mut stream: UnixStream, client: Client, view: &Arc<View>) {
     let mut request = Vec::new();
     let read = tokio::time::timeout(
         REQUEST_WAIT,
@@ -438,7 +475,7 @@ async fn serve_one(mut stream: UnixStream, by: u32, view: &Arc<View>) {
         Ok(Ok(_)) => match serde_json::from_slice::<ViewRequest>(&request) {
             Ok(request) => {
                 let view = view.clone();
-                tokio::task::spawn_blocking(move || view.answer(by, request))
+                tokio::task::spawn_blocking(move || view.answer(client, request))
                     .await
                     .unwrap_or_else(|err| ViewAnswer::Error {
                         error: format!("the request failed: {err}"),
@@ -452,7 +489,7 @@ async fn serve_one(mut stream: UnixStream, by: u32, view: &Arc<View>) {
             error: "no request arrived".to_string(),
         },
     };
-    let mut body = serde_json::to_vec(&answer).unwrap_or_default();
+    let mut body = Zeroizing::new(serde_json::to_vec(&answer).unwrap_or_default());
     body.push(b'\n');
     let _ = stream.write_all(&body).await;
     let _ = stream.shutdown().await;
@@ -463,7 +500,7 @@ pub async fn ask_view(path: &Path, request: &ViewRequest) -> io::Result<ViewAnsw
     let mut stream = UnixStream::connect(path).await?;
     stream.write_all(&serde_json::to_vec(request)?).await?;
     stream.shutdown().await?;
-    let mut body = Vec::new();
+    let mut body = Zeroizing::new(Vec::new());
     (&mut stream)
         .take(MAX_ANSWER_BYTES)
         .read_to_end(&mut body)

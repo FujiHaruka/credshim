@@ -43,7 +43,7 @@
 バイナリを取得する。
 
 ```sh
-v=0.17.0
+v=0.18.0
 target=aarch64-apple-darwin   # Linux は x86_64-unknown-linux-gnu か aarch64-unknown-linux-gnu
 curl -fsSL "https://github.com/FujiHaruka/credshim/releases/download/v$v/credshim-$v-$target.tar.gz" | tar -xzf - credshim
 mkdir -p ~/.local/bin && mv credshim ~/.local/bin/   # PATH の通った場所に置く
@@ -126,6 +126,7 @@ set -a; . /etc/credshim/keys.env; set +a         # ダミーのキー
 - [AWS](aws.md)：静的アクセスキーと IAM Identity Center（SSO）
 - [SSH エージェント](ssh.md)
 - [GitHub CLI（gh）](github.md)：`gh` 用の fine-grained トークンと、既存の `gh` のログインの入れ替え
+- [記録を残して 1Password の項目を渡す](onepassword.md)：値そのものが要る作業のために、読み取りをすべて記録して渡す
 - [コンテナ分離](container.md)
 - [うまく動かないとき](troubleshooting.md)：`credshim doctor`、止められたリクエスト、macOS の Go 製ツール
 - [コーディングエージェント](agents.md)：エージェントが持っているもの、リクエストが失敗したときの対処、エージェントへの指示に入れる文
