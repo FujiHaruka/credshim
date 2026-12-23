@@ -14,6 +14,8 @@ use credshim_ssh::{SshKeySpec, SshRule};
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use crate::op::OpItemSpec;
+
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8787";
 
 #[derive(Debug, Default, Deserialize)]
@@ -55,6 +57,8 @@ pub struct Config {
     #[serde(default, rename = "aws_assume_role")]
     pub aws_assume_roles: Vec<AwsAssumeRoleSpec>,
     pub ntfy: Option<NtfyConfig>,
+    #[serde(default, rename = "op_item")]
+    pub op_items: Vec<OpItemSpec>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -232,6 +236,7 @@ pub const SECTION_TOPICS: &[(&str, &str)] = &[
     ("aws_sso_role", AWS_SSO_TOPIC),
     ("aws_assume_role", AWS_ASSUME_TOPIC),
     ("ntfy", crate::request::SSO_REQUEST_TOPIC),
+    ("op_item", crate::op::REGISTER_TOPIC),
 ];
 
 fn section_topic(section: &str) -> &'static str {
@@ -372,6 +377,11 @@ impl Config {
             &mut problems,
             crate::request::SSO_REQUEST_TOPIC,
             self.check_ntfy(),
+        );
+        note(
+            &mut problems,
+            crate::op::REGISTER_TOPIC,
+            crate::op::check_specs(&self.op_items),
         );
         note(
             &mut problems,

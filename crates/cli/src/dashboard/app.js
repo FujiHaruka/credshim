@@ -4,10 +4,10 @@
 // from whoever sent it), so it only ever reaches the page through textContent.
 
 const REFUSED = new Set(["deny", "not_allowed", "off", "limited", "misdirected", "rejected", "error"]);
-const USED = new Set(["inject", "oauth", "resign", "assume_role", "eks_token"]);
+const USED = new Set(["inject", "oauth", "resign", "assume_role", "eks_token", "op_read"]);
 const MAX_ENTRIES = 5000;
 const MAX_ROWS = 1000;
-const CHANGES = new Set(["switch", "add", "propose", "apply", "reject"]);
+const CHANGES = new Set(["switch", "add", "propose", "apply", "reject", "op_import", "op_remove"]);
 
 const state = {
   overview: null,
@@ -99,6 +99,10 @@ function requestText(fields) {
   }
   if (str(fields.ingress) === "sso_login") {
     return `aws sso login ${str(fields.rules)} asked for by ${str(fields.by) || "?"}`;
+  }
+  if (str(fields.ingress) === "op") {
+    const item = str(fields.item) || str(fields.rules);
+    return `1Password ${item}${fields.fields ? ` fields: ${str(fields.fields)}` : ""} by ${str(fields.by) || "?"}`;
   }
   if (str(fields.ingress) === "ssh_agent") {
     return `ssh ${str(fields.user)}@${str(fields.host_key)}`;

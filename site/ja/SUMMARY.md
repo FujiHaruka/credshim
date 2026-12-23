@@ -8,6 +8,7 @@
 - [AWS](aws.md)
 - [SSH エージェント](ssh.md)
 - [GitHub CLI（gh）](github.md)
+- [記録を残して 1Password の項目を渡す](onepassword.md)
 - [コンテナ分離](container.md)
 - [ダッシュボード](dashboard.md)
 - [うまく動かないとき](troubleshooting.md)

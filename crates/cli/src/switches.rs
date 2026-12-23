@@ -53,6 +53,12 @@ pub fn defaults(config: &Config) -> anyhow::Result<BTreeMap<String, State>> {
                 .aws_assume_roles
                 .iter()
                 .map(|role| ("aws_assume_role", &role.name, false)),
+        )
+        .chain(
+            config
+                .op_items
+                .iter()
+                .map(|item| ("op_item", &item.name, item.off_by_default)),
         );
     let mut defaults: BTreeMap<String, (&str, State)> = BTreeMap::new();
     for (kind, name, off_by_default) in entries {

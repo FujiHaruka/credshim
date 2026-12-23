@@ -38,6 +38,8 @@ Do not run `credshim add`, and do not pipe a value into `review`, `secret set` o
 
 When a task needs a key that CredShim does not hold, do not read the real value from a password manager (`op read`, `op item get --reveal` and the like) or anywhere else. Ask the person to register a key with CredShim instead: for an API with a preset (`credshim preset` lists them), hand them `credshim add <preset>`; for any other, propose a rule as above. Then use its dummy.
 
+When a task needs the value itself and no request could carry a dummy for it, such as a private key to put into a CI setting, read it with `credshim op read`, which records the read. If the item is not registered, propose an `[[op_item]]` and give the person the commands `propose` and `review` print. Do not read more fields than the task needs, and do not print the value or write it anywhere else (`credshim docs onepassword`).
+
 To sign in to a site that has a sign-in rule, type the rule's dummy into the field the rule names, or send it in that field. The rule in `/etc/credshim/policy.txt` shows the field and the path (`credshim docs configuration#signing-in-with-a-form`).
 
 When an AWS request fails with `CredShimSsoLoginRequired` and the message names `credshim aws sso request`, run `credshim aws sso request <session> --wait` and tell the person to allow the login on their phone from the ntfy notification. Never send them a login link yourself, and do not start a login any other way (`credshim docs aws#letting-agents-ask-for-a-login`).
@@ -63,7 +65,8 @@ the destinations its rules allow; do not look for real keys or work around a ref
   the `review` command it prints.
 - Do not read real keys from a password manager (`op read`, `op item get --reveal`) or anywhere
   else. When a task needs a key CredShim does not hold, ask me to register one: give me
-  `credshim add <preset>` for a preset, or propose a rule.
+  `credshim add <preset>` for a preset, or propose a rule. Only when the task needs the value
+  itself, read a registered item with `credshim op read` (`credshim docs onepassword`).
 - To sign in to a site with a sign-in rule, put the rule's dummy in the field policy.txt names.
 - `credshim docs` prints the CredShim docs for this version.
 ```

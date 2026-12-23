@@ -335,6 +335,16 @@ pub fn policy_entries(config: &Config, marks: &Marks) -> Vec<PolicyEntry> {
         switch(&mut out, provider.off_by_default, None);
         entries.push("oauth", &provider.name, summary, &out, None);
     }
+    for item in &config.op_items {
+        let summary = format!("1Password item {} -> the client", item.item);
+        let mut out = format!(
+            "      fields: {}; limits: {}  !! the values themselves reach agents, and nothing limits where they go from there: confirm that a [[rule]] with a dummy cannot do\n",
+            listed(item.fields.as_deref()),
+            limits(&item.limits)
+        );
+        switch(&mut out, item.off_by_default, None);
+        entries.push("op_item", &item.name, summary, &out, None);
+    }
     entries.0
 }
 
@@ -518,6 +528,17 @@ pub fn apply_steps(config: &Config, table: &toml::Table, handoff: &Handoff) -> V
         );
     }
     steps.push(apply);
+    if !config.op_items.is_empty() {
+        let names: Vec<String> = config
+            .op_items
+            .iter()
+            .map(|item| shell_word(&item.name))
+            .collect();
+        steps.push(format!(
+            "Import the values from 1Password, in an admin session and without sudo:\n  {}",
+            handoff.as_person(&format!("op import {}", names.join(" ")))
+        ));
+    }
     steps
 }
 

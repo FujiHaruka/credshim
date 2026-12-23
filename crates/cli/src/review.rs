@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{BufRead, IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
@@ -197,6 +196,14 @@ fn apply(target: &Target, handoff: &Handoff, id: &str) -> anyhow::Result<()> {
             )
         )?;
     }
+    for item in &incoming.op_items {
+        writeln!(
+            stderr,
+            "Import {} from 1Password, without sudo: {}",
+            item.item,
+            handoff.as_person(&format!("op import {}", shell_word(&item.name)))
+        )?;
+    }
     Ok(())
 }
 
@@ -208,7 +215,7 @@ fn replaced_names(replaces: &[String]) -> BTreeSet<(String, String)> {
         .collect()
 }
 
-fn confirm(prompt: &str) -> anyhow::Result<bool> {
+pub fn confirm(prompt: &str) -> anyhow::Result<bool> {
     let mut stderr = std::io::stderr();
     write!(stderr, "{prompt}")?;
     stderr.flush()?;
@@ -278,7 +285,7 @@ fn store_new_secrets(target: &Target, incoming: &Config) -> anyhow::Result<()> {
 }
 
 fn stored_names(target: &Target) -> anyhow::Result<BTreeSet<String>> {
-    let output = service_command(target, &["secret", "list"])?
+    let output = service_command(target.service, Some(&target.config), &["secret", "list"])?
         .stderr(std::process::Stdio::piped())
         .output()
         .context("could not run `credshim secret list`")?;
@@ -293,7 +300,7 @@ fn stored_names(target: &Target) -> anyhow::Result<BTreeSet<String>> {
 }
 
 fn as_service(target: &Target, args: &[&str]) -> anyhow::Result<()> {
-    let status = service_command(target, args)?
+    let status = service_command(target.service, Some(&target.config), args)?
         .status()
         .with_context(|| format!("could not run `credshim {}`", args.join(" ")))?;
     if !status.success() {
@@ -305,9 +312,13 @@ fn as_service(target: &Target, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn service_command(target: &Target, args: &[&str]) -> anyhow::Result<Command> {
+pub fn service_command(
+    installed: bool,
+    config: Option<&Path>,
+    args: &[&str],
+) -> anyhow::Result<Command> {
     let exe = std::env::current_exe().context("could not locate the credshim binary")?;
-    let mut command = if target.service {
+    let mut command = if installed {
         let mut command = Command::new("sudo");
         command
             .arg("-u")
@@ -318,10 +329,10 @@ fn service_command(target: &Target, args: &[&str]) -> anyhow::Result<Command> {
     } else {
         Command::new(exe)
     };
-    command
-        .args(args)
-        .arg("--config")
-        .arg(OsString::from(target.config.as_os_str()));
+    command.args(args);
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
+    }
     Ok(command)
 }
 

@@ -24,7 +24,7 @@ const PROPOSALS_DIR: &str = "proposals";
 pub const MAX_PROPOSAL_BYTES: usize = 32 << 10;
 pub const MAX_PROPOSALS: usize = 20;
 pub const MAX_NOTE_CHARS: usize = 500;
-pub const PROPOSABLE: [&str; 7] = [
+pub const PROPOSABLE: [&str; 8] = [
     "rule",
     "oauth",
     "ssh_key",
@@ -32,6 +32,7 @@ pub const PROPOSABLE: [&str; 7] = [
     "aws_sso_session",
     "aws_sso_role",
     "aws_assume_role",
+    "op_item",
 ];
 
 pub type ReloadReply = oneshot::Sender<Result<(), String>>;
@@ -374,6 +375,7 @@ pub fn names_in_use(config: &Config) -> BTreeSet<&str> {
                 .iter()
                 .map(|role| role.name.as_str()),
         )
+        .chain(config.op_items.iter().map(|item| item.name.as_str()))
         .chain([crate::VAULT_KEY_SECRET])
         .collect()
 }

@@ -160,7 +160,7 @@ The table shows which settings apply on reload and which need a restart. If you 
 
 | Applies immediately | Needs a restart (`sudo $bin service install`; connections in progress are closed) |
 | --- | --- |
-| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, `[view]`, `[ntfy]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
+| `[[rule]]`, `[scrub]`, AWS (`[aws]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`), 1Password items (`[[op_item]]`) | `[listen]`, `[ca]`, `[secrets]`, `[audit]`, `[status]`, `[view]`, `[ntfy]`, SSH (`[ssh]`, `[[ssh_key]]`), OAuth (`[[oauth]]`, `[vault]`, `[limits]`) |
 
 ## Adding a preset yourself
 
@@ -190,7 +190,7 @@ credshim config check draft.toml                     # anyone: the table of dest
 credshim propose draft.toml --note "the app lists models"
 ```
 
-- A proposal may hold `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]` and `[[aws_assume_role]]`. An entry with the name of one the config has replaces it whole, and any other entry is added. Other sections, such as `[secrets]` or `[view]`, are for the admin to edit in the config itself. Removing a rule is not a proposal: the admin edits the config.
+- A proposal may hold `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_session]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]` and `[[op_item]]` ([1Password items](onepassword.md)). An entry with the name of one the config has replaces it whole, and any other entry is added. Other sections, such as `[secrets]` or `[view]`, are for the admin to edit in the config itself. Removing a rule is not a proposal: the admin edits the config.
 - The proxy checks the proposal against the whole config and refuses one that would not load, with every problem and its docs. It keeps a copy where the developer user cannot write, so changing the draft afterwards changes nothing: what the admin reviews is what was proposed.
 - `propose` prints the table of destinations, names the entries it replaces, and ends with the one command for the admin. The dashboard lists the waiting proposals on its Proposals tab. At most 20 wait at a time, each at most 32 KiB.
 - Each proposal is in the audit log with its id, the rules it names and the uid that proposed it.
@@ -213,7 +213,7 @@ sudo $bin review 1a2b3c4d --reject                   # drop one
 
 ## Switches
 
-Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_role]]`, and `[[aws_assume_role]]`; the switch has the name of the rule. An `[[aws_assume_role]]` has no `off_by_default` and is on until someone turns it off. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
+Every rule can be turned off or on for a while without editing the configuration or reloading. This covers `[[rule]]`, `[[oauth]]`, `[[ssh_key]]`, `[[aws_key]]`, `[[aws_sso_role]]`, `[[aws_assume_role]]`, and `[[op_item]]`; the switch has the name of the rule. An `[[aws_assume_role]]` has no `off_by_default` and is on until someone turns it off. A rule with `off_by_default = true` is off until the admin turns it on, for a key that should be used only when a person decides, such as a production key or an administrator role. Any other rule is on until someone turns it off.
 
 ```sh
 # admin session: turn on a rule that is off by default (at most 24h)
@@ -317,7 +317,7 @@ Register the real client secret with `credshim-svc secret set example-client`. T
 | `keychain` | The macOS keychain (service name `credshim` by default) | Trial setup on macOS |
 | `command` | Standard output of an external command (`command = ["...", "{name}"]`, where `{name}` is the secret name). Read-only. Register secrets with the external tool | |
 
-`credshim-svc secret list` shows the names of the registered secrets and when they were updated (not the values). There is no command that prints a value.
+`credshim-svc secret list` shows the names of the registered secrets and when they were updated (not the values). No command prints a stored secret; only the 1Password items registered to be read are handed out, with a record ([1Password items](onepassword.md)).
 
 ## Audit log and status
 

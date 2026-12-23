@@ -49,7 +49,7 @@ Each switch, whether it is on, its default, and until when. **Turn off** turns a
 
 ## The view socket
 
-The dashboard reads from the proxy through the view socket. It answers only these requests: the counters, the switches, the rules, and the waiting proposals; entries of the audit log; turning a switch off; asking for an AWS SSO login, which `credshim aws sso request` uses ([Letting agents ask for a login](aws.md#letting-agents-ask-for-a-login)); and the changes that do no harm whoever makes them, which `credshim add`, `credshim propose` and `credshim env --keys` use ([Changes from the developer user](threat-model.md#changes-from-the-developer-user)). It has no request that turns a switch on or applies a proposal. The status socket, which only the service user can open, turns switches on, and `review` applies proposals.
+The dashboard reads from the proxy through the view socket. It answers only these requests: the counters, the switches, the rules, and the waiting proposals; entries of the audit log; turning a switch off; asking for an AWS SSO login, which `credshim aws sso request` uses ([Letting agents ask for a login](aws.md#letting-agents-ask-for-a-login)); reading the registered 1Password items, which `credshim op` uses and which is recorded ([1Password items with a record](onepassword.md)); and the changes that do no harm whoever makes them, which `credshim add`, `credshim propose` and `credshim env --keys` use ([Changes from the developer user](threat-model.md#changes-from-the-developer-user)). It has no request that turns a switch on or applies a proposal. The status socket, which only the service user can open, turns switches on, and `review` applies proposals.
 
 The configuration that `service install` writes has it:
 

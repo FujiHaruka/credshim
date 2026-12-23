@@ -8,6 +8,7 @@
 - [AWS](aws.md)
 - [SSH agent](ssh.md)
 - [GitHub CLI (gh)](github.md)
+- [1Password items with a record](onepassword.md)
 - [Container isolation](container.md)
 - [Dashboard](dashboard.md)
 - [Troubleshooting](troubleshooting.md)

@@ -50,6 +50,32 @@ pub async fn run(path: &Path, last: usize, follow: bool) -> anyhow::Result<()> {
     }
 }
 
+pub fn show_matching(
+    path: &Path,
+    last: usize,
+    wanted: impl Fn(&serde_json::Value) -> bool,
+) -> anyhow::Result<()> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("could not open audit log {}", path.display()))?;
+    let mut recent = VecDeque::new();
+    for line in BufReader::new(file).lines() {
+        let line = line?;
+        let matches = serde_json::from_str::<serde_json::Value>(&line)
+            .is_ok_and(|entry| wanted(&entry["fields"]));
+        if matches {
+            recent.push_back(render(&line));
+            if recent.len() > last {
+                recent.pop_front();
+            }
+        }
+    }
+    let mut stdout = std::io::stdout();
+    for line in recent {
+        writeln!(stdout, "{line}")?;
+    }
+    Ok(())
+}
+
 pub fn show(path: &Path, id: &str) -> anyhow::Result<()> {
     let file = std::fs::File::open(path)
         .with_context(|| format!("could not open audit log {}", path.display()))?;
@@ -98,6 +124,19 @@ fn render(line: &str) -> String {
             user = text("user"),
             host_key = text("host_key"),
             rules = text("rules"),
+        );
+    }
+    if text("ingress") == "op" {
+        return format!(
+            "{time} {decision:<11}{item}{fields} [{rules}]{reason} by {by}{cwd}{tty} via op",
+            decision = text("decision"),
+            item = labelled("item", " ", ""),
+            fields = labelled("fields", " fields: ", ""),
+            rules = text("rules"),
+            reason = labelled("reason", " (", ")"),
+            by = text("by"),
+            cwd = labelled("claimed_cwd", " in ", ""),
+            tty = labelled("claimed_tty", " on ", ""),
         );
     }
     if text("ingress") == "sso_login" {

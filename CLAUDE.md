@@ -4,7 +4,7 @@
 
 ## ルール
 
-- 秘密は必ず `secrecy` の型で持つ。`expose_secret()` を呼べるのは core の差し替え関数（`crates/core/src/inject.rs`）とスクラブ（`crates/core/src/scrub.rs`）、`crates/secrets/`、oauth の保管庫とトークン交換、SSH の鍵（`crates/ssh/src/key.rs`）、AWS の再署名（`crates/aws/src/resign.rs`）、ntfy への通知（`crates/aws/src/sso/notify.rs`）、EKS のトークンの発行（`crates/aws/src/eks.rs`）と出力（`crates/cli/src/eks.rs`）、閲覧用ソケットで本物の値をプロキシに渡す型（`crates/mitm/src/handover.rs`）だけ。`scripts/check-secret-exposure.sh` がCIで検査する。許可先を増やすときはスクリプトの allowlist を変える。
+- 秘密は必ず `secrecy` の型で持つ。`expose_secret()` を呼べるのは core の差し替え関数（`crates/core/src/inject.rs`）とスクラブ（`crates/core/src/scrub.rs`）、`crates/secrets/`、oauth の保管庫とトークン交換、SSH の鍵（`crates/ssh/src/key.rs`）、AWS の再署名（`crates/aws/src/resign.rs`）、ntfy への通知（`crates/aws/src/sso/notify.rs`）、EKS のトークンの発行（`crates/aws/src/eks.rs`）と出力（`crates/cli/src/eks.rs`）、登録した 1Password の項目の保存と出力（`crates/cli/src/op/item.rs`）、閲覧用ソケットで本物の値をプロキシに渡す型（`crates/mitm/src/handover.rs`）だけ。`scripts/check-secret-exposure.sh` がCIで検査する。許可先を増やすときはスクリプトの allowlist を変える。
 - リクエスト／レスポンスのボディを丸ごと読み込まない。例外は oauth のトークンエンドポイント処理と、AWS の S3 以外への要求（署名にボディのハッシュが要る）と、ルールが名指すサインインのエンドポイント（`inject.form`・`inject.json`。そのパスへの `POST` だけ）だけで、必ずサイズ上限を付ける。
 - ログ、エラー、パニックに秘密やトークンの値を出さない。テストでは `credshim_testkit::fake_secret` で偽秘密を作り、`capture_logs().assert_absent(..)` でログに出ていないことを検査する。
 - 新しい挙動には統合テストを付ける。完了の条件は `cargo fmt --all --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`scripts/check-secret-exposure.sh`、`scripts/verify-proofs.sh` がすべて通ること。
@@ -25,7 +25,7 @@
 - `crates/ssh` ssh-agent（session-bind の検証と署名の判定、鍵の生成）
 - `crates/aws` SigV4 の解析と再署名、認証情報を発行する操作の拒否と操作の許可リスト（操作の表は `scripts/aws/credential-operations.py` で botocore から生成）
 - `crates/testkit` テスト用CA、モック上流（echo・SSE・大容量・WebSocket、h1/h2）、モック AWS（SigV4 検証）、テスト用 sshd、ログキャプチャ
-- `crates/cli` `credshim` バイナリ（設定ファイル、`config check`、`secret set/list`、`preset`、監査ログ、`docs`）
+- `crates/cli` `credshim` バイナリ（設定ファイル、`config check`、`secret set/list`、`preset`、監査ログ、`docs`、1Password の項目を記録して渡す `op`）
 - `crates/e2e` 実SDK（Python、Node）と `aws` CLI v2 の E2E。`#[ignore]` なので `mise exec -- cargo test -p credshim-e2e -- --ignored`（Node は先に `crates/e2e/sdk/node` で `npm ci`）
 
 ## 環境メモ
