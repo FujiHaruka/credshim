@@ -6,7 +6,7 @@ use credshim_aws::sso::LoginRequestState;
 use credshim_mitm::{Handover, ViewAnswer, ViewRequest, ask_view};
 use secrecy::SecretString;
 
-use crate::changes::{MAX_NOTE_CHARS, MAX_PROPOSAL_BYTES, write_replacing};
+use crate::changes::{MAX_NOTE_CHARS, MAX_PROPOSAL_BYTES, write_through_links};
 use crate::preset;
 use crate::terminal::printable_lines;
 
@@ -107,6 +107,7 @@ pub async fn add(options: Add<'_>) -> anyhow::Result<()> {
 fn read_env_value(file: &Path, var: &str) -> anyhow::Result<(SecretString, EnvLine)> {
     let text = std::fs::read_to_string(file)
         .with_context(|| format!("could not read {}", file.display()))?;
+    let mut found = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
         let (export, rest) = match trimmed.strip_prefix("export ") {
@@ -119,38 +120,65 @@ fn read_env_value(file: &Path, var: &str) -> anyhow::Result<(SecretString, EnvLi
         else {
             continue;
         };
-        let raw = raw.trim();
-        let (quote, value) = match raw.chars().next() {
-            Some(quote @ ('\'' | '"')) if raw.len() >= 2 && raw.ends_with(quote) => {
-                (Some(quote), &raw[1..raw.len() - 1])
-            }
-            _ => (
-                None,
-                raw.split_once(" #").map_or(raw, |(value, _)| value).trim(),
-            ),
-        };
-        if value.is_empty() {
-            bail!("{var} in {} is empty", file.display());
-        }
-        if value.contains("credshim") {
-            bail!(
-                "{var} in {} holds a CredShim dummy already, not a real key",
-                file.display()
-            );
-        }
-        return Ok((
-            SecretString::from(value.to_string()),
-            EnvLine {
-                index,
-                export,
-                quote,
-            },
-        ));
+        found.push((index, export, raw));
     }
-    bail!(
-        "{} has no line that sets {var}; name the variable with --var",
-        file.display()
-    )
+    let (index, export, raw) = match found.as_slice() {
+        [] => bail!(
+            "{} has no line that sets {var}; name the variable with --var",
+            file.display()
+        ),
+        [only] => *only,
+        several => bail!(
+            "{} sets {var} on lines {}; leave only the line with the key in use",
+            file.display(),
+            several
+                .iter()
+                .map(|(index, _, _)| (index + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(" and ")
+        ),
+    };
+    let (quote, value) =
+        env_value(raw).with_context(|| format!("could not read {var} in {}", file.display()))?;
+    if value.is_empty() {
+        bail!("{var} in {} is empty", file.display());
+    }
+    if value.contains("credshim") {
+        bail!(
+            "{var} in {} holds a CredShim dummy already, not a real key",
+            file.display()
+        );
+    }
+    Ok((
+        SecretString::from(value.to_string()),
+        EnvLine {
+            index,
+            export,
+            quote,
+        },
+    ))
+}
+
+fn env_value(raw: &str) -> anyhow::Result<(Option<char>, &str)> {
+    let trimmed = raw.trim();
+    if let Some(quote @ ('\'' | '"')) = trimmed.chars().next() {
+        let (value, rest) = trimmed[1..]
+            .split_once(quote)
+            .context("its quote is not closed")?;
+        let end = comment_start(rest).unwrap_or(rest.len());
+        if !rest[..end].trim().is_empty() {
+            bail!("it has text after its closing quote");
+        }
+        return Ok((Some(quote), value));
+    }
+    let end = comment_start(raw).unwrap_or(raw.len());
+    Ok((None, raw[..end].trim()))
+}
+
+fn comment_start(raw: &str) -> Option<usize> {
+    raw.char_indices()
+        .find(|(at, c)| c.is_whitespace() && raw[at + c.len_utf8()..].starts_with('#'))
+        .map(|(at, _)| at)
 }
 
 fn replace_env_value(file: &Path, line: &EnvLine, var: &str, dummy: &str) -> anyhow::Result<()> {
@@ -173,7 +201,7 @@ fn replace_env_value(file: &Path, line: &EnvLine, var: &str, dummy: &str) -> any
             out.push_str(current);
         }
     }
-    write_replacing(file, out.as_bytes())
+    write_through_links(file, out.as_bytes())
 }
 
 pub async fn propose(
@@ -347,6 +375,9 @@ mod tests {
                 "KEY_OTHER=x\nKEY=dummy\n",
             ),
             ("KEY=real", "KEY=dummy"),
+            ("KEY='real' # comment\n", "KEY='dummy'\n"),
+            ("KEY=\"real\"\t# it's old\n", "KEY=\"dummy\"\n"),
+            ("KEY=real\t# comment\n", "KEY=dummy\n"),
         ] {
             assert_eq!(
                 roundtrip(before, "KEY", "dummy").unwrap(),
@@ -357,15 +388,32 @@ mod tests {
     }
 
     #[test]
+    fn the_key_is_read_without_its_quotes_and_comment() {
+        for (raw, value) in [
+            ("'real' # comment", "real"),
+            ("\"real\"\t# it's old", "real"),
+            ("real\t# comment", "real"),
+            (" real#1 ", "real#1"),
+            ("real", "real"),
+        ] {
+            assert_eq!(env_value(raw).unwrap().1, value, "{raw:?}");
+        }
+    }
+
+    #[test]
     fn a_missing_empty_or_dummy_value_is_refused() {
         for (contents, expected) in [
             ("OTHER=1\n", "has no line that sets KEY"),
             ("KEY=\n", "KEY in"),
             ("KEY=''\n", "is empty"),
             ("KEY=sk-credshim-openai-x\n", "holds a CredShim dummy"),
+            ("KEY= # the key goes here\n", "is empty"),
+            ("KEY='real\n", "is not closed"),
+            ("KEY='re'al\n", "text after its closing quote"),
+            ("KEY=old\nA=1\nexport KEY=new\n", "on lines 1 and 3"),
         ] {
             let err = roundtrip(contents, "KEY", "dummy").unwrap_err();
-            assert!(err.to_string().contains(expected), "{err}");
+            assert!(format!("{err:#}").contains(expected), "{err:#}");
         }
     }
 }

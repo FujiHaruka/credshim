@@ -515,17 +515,8 @@ pub fn apply_steps(config: &Config, table: &toml::Table, handoff: &Handoff) -> V
         steps.push(step);
     }
     let mut apply = format!("Apply it: {}", handoff.reload());
-    let restart: Vec<&str> = RESTART_ONLY
-        .into_iter()
-        .filter(|section| table.contains_key(*section))
-        .collect();
-    if !restart.is_empty() {
-        let _ = write!(
-            apply,
-            "\n  These sections apply only after a restart ({}): {}",
-            handoff.restart(),
-            restart.join(", ")
-        );
+    if let Some(note) = restart_note(table, handoff) {
+        let _ = write!(apply, "\n  {note}");
     }
     steps.push(apply);
     if !config.op_items.is_empty() {
@@ -557,4 +548,18 @@ pub fn numbered(steps: &[String]) -> String {
         }
     }
     out
+}
+
+pub fn restart_note(table: &toml::Table, handoff: &Handoff) -> Option<String> {
+    let sections: Vec<&str> = RESTART_ONLY
+        .into_iter()
+        .filter(|section| table.contains_key(*section))
+        .collect();
+    (!sections.is_empty()).then(|| {
+        format!(
+            "These sections apply only after a restart ({}): {}",
+            handoff.restart(),
+            sections.join(", ")
+        )
+    })
 }

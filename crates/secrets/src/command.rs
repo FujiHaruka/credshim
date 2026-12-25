@@ -104,11 +104,11 @@ impl CommandStore {
                 )
             })?
             .map_err(|err| err.to_string())?;
-        if !status.success() {
-            return Err(format!("exited with {status}"));
-        }
         if output.len() as u64 > MAX_OUTPUT {
             return Err(format!("printed more than {MAX_OUTPUT} bytes"));
+        }
+        if !status.success() {
+            return Err(format!("exited with {status}"));
         }
         Ok(output)
     }

@@ -90,6 +90,15 @@ pub fn rfc3339(secs: u64) -> String {
         .unwrap_or_else(|| secs.to_string())
 }
 
+pub fn write_through_links(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    if !path.is_symlink() {
+        return write_replacing(path, contents);
+    }
+    let target = std::fs::canonicalize(path)
+        .with_context(|| format!("could not resolve {}", path.display()))?;
+    write_replacing(&target, contents)
+}
+
 pub fn write_replacing(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     let context = || format!("could not write {}", path.display());
     let dir = path
@@ -497,7 +506,7 @@ impl Daemon {
                 tracing::error!(secret = name.as_str(), error = %err, "could not remove the secret of a rule that was not added");
             }
         };
-        if let Err(err) = write_replacing(&self.config_path, candidate.as_bytes()) {
+        if let Err(err) = write_through_links(&self.config_path, candidate.as_bytes()) {
             undo_secret();
             return Err(err);
         }
@@ -519,7 +528,7 @@ impl Daemon {
             );
         }
         if let Err(err) = self.reload() {
-            if let Err(restore) = write_replacing(&self.config_path, text.as_bytes()) {
+            if let Err(restore) = write_through_links(&self.config_path, text.as_bytes()) {
                 tracing::error!(
                     error = format!("{restore:#}"),
                     "could not restore the config after a failed add"

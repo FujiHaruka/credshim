@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
+use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,10 +12,10 @@ use crate::terminal::printable;
 const POLL: Duration = Duration::from_millis(250);
 
 pub async fn run(path: &Path, last: usize, follow: bool) -> anyhow::Result<()> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("could not open audit log {}", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("could not open audit log {}", path.display()))?;
     let mut reader = BufReader::new(file);
-    let mut recent = VecDeque::with_capacity(last);
+    let mut recent = VecDeque::new();
     let mut line = String::new();
     while reader.read_line(&mut line)? > 0 {
         if line.ends_with('\n') {
@@ -35,19 +37,49 @@ pub async fn run(path: &Path, last: usize, follow: bool) -> anyhow::Result<()> {
         return Ok(());
     }
     loop {
-        let position = reader.stream_position()? - line.len() as u64;
-        if std::fs::metadata(path)?.len() < position {
-            reader.seek(SeekFrom::Start(0))?;
-            line.clear();
-        }
-        if reader.read_line(&mut line)? == 0 || !line.ends_with('\n') {
-            tokio::time::sleep(POLL).await;
+        if reader.read_line(&mut line)? > 0 && line.ends_with('\n') {
+            print_entry(&mut stdout, &mut line)?;
             continue;
         }
-        writeln!(stdout, "{}", render(&line))?;
-        stdout.flush()?;
-        line.clear();
+        match log_change(path, &mut reader)? {
+            Some(LogChange::Replaced(next)) => {
+                while reader.read_line(&mut line)? > 0 && line.ends_with('\n') {
+                    print_entry(&mut stdout, &mut line)?;
+                }
+                line.clear();
+                reader = BufReader::new(next);
+            }
+            Some(LogChange::Truncated) => {
+                reader.seek(SeekFrom::Start(0))?;
+                line.clear();
+            }
+            None => tokio::time::sleep(POLL).await,
+        }
     }
+}
+
+fn print_entry(stdout: &mut std::io::Stdout, line: &mut String) -> std::io::Result<()> {
+    writeln!(stdout, "{}", render(line))?;
+    line.clear();
+    stdout.flush()
+}
+
+enum LogChange {
+    Replaced(File),
+    Truncated,
+}
+
+fn log_change(path: &Path, reader: &mut BufReader<File>) -> std::io::Result<Option<LogChange>> {
+    let next = match File::open(path) {
+        Ok(next) => next,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let (named, open) = (next.metadata()?, reader.get_ref().metadata()?);
+    if (named.dev(), named.ino()) != (open.dev(), open.ino()) {
+        return Ok((named.len() > 0).then_some(LogChange::Replaced(next)));
+    }
+    Ok((named.len() < reader.stream_position()?).then_some(LogChange::Truncated))
 }
 
 pub fn show_matching(
@@ -55,8 +87,8 @@ pub fn show_matching(
     last: usize,
     wanted: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("could not open audit log {}", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("could not open audit log {}", path.display()))?;
     let mut recent = VecDeque::new();
     for line in BufReader::new(file).lines() {
         let line = line?;
@@ -77,8 +109,8 @@ pub fn show_matching(
 }
 
 pub fn show(path: &Path, id: &str) -> anyhow::Result<()> {
-    let file = std::fs::File::open(path)
-        .with_context(|| format!("could not open audit log {}", path.display()))?;
+    let file =
+        File::open(path).with_context(|| format!("could not open audit log {}", path.display()))?;
     for line in BufReader::new(file).lines() {
         let line = line?;
         let Ok(entry) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -99,7 +131,7 @@ pub fn show(path: &Path, id: &str) -> anyhow::Result<()> {
 
 fn render(line: &str) -> String {
     let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
-        return line.trim_end().to_string();
+        return printable(line.trim_end());
     };
     let fields = &entry["fields"];
     let text = |name: &str| match &fields[name] {
@@ -137,6 +169,35 @@ fn render(line: &str) -> String {
             by = text("by"),
             cwd = labelled("claimed_cwd", " in ", ""),
             tty = labelled("claimed_tty", " on ", ""),
+        );
+    }
+    if text("ingress") == "config" {
+        return format!(
+            "{time} {decision:<11} config [{rules}]{preset}{imported}{proposal} by {by}",
+            decision = text("decision"),
+            rules = text("rules"),
+            preset = labelled("preset", " from preset ", ""),
+            imported = if fields["imported"] == true {
+                " with a key from a file"
+            } else {
+                ""
+            },
+            proposal = labelled("proposal", " proposal ", ""),
+            by = text("by"),
+        );
+    }
+    if text("ingress") == "switch" {
+        return format!(
+            "{time} {decision:<11} [{rules}] {state}{until}{reason} by {by}",
+            decision = text("decision"),
+            rules = text("rules"),
+            state = text("state"),
+            until = fields["until"]
+                .as_u64()
+                .map(|until| format!(" until {}", crate::changes::rfc3339(until)))
+                .unwrap_or_default(),
+            reason = labelled("reason", " (", ")"),
+            by = text("by"),
         );
     }
     if text("ingress") == "sso_login" {
@@ -272,5 +333,50 @@ mod tests {
             render(&line),
             "t eks_token   200 GET https://credshim.test:443/aws/eks/token [ctx-prd] aws:sts/ap-northeast-1:GetCallerIdentity eks:ctx-eks-cluster via eks_token"
         );
+    }
+
+    #[test]
+    fn config_changes_show_what_was_done_to_which_rules_and_by_whom() {
+        for (fields, expected) in [
+            (
+                serde_json::json!({
+                    "ingress": "config", "decision": "add", "rules": "openai",
+                    "preset": "openai", "imported": true, "by": "uid 501",
+                }),
+                "t add         config [openai] from preset openai with a key from a file by uid 501",
+            ),
+            (
+                serde_json::json!({
+                    "ingress": "config", "decision": "apply", "rules": "openai echo",
+                    "proposal": "1a2b3c4d", "by": "admin",
+                }),
+                "t apply       config [openai echo] proposal 1a2b3c4d by admin",
+            ),
+        ] {
+            let line = serde_json::json!({"timestamp": "t", "fields": fields}).to_string();
+            assert_eq!(render(&line), expected);
+        }
+    }
+
+    #[test]
+    fn switch_changes_show_the_new_state_until_when_and_why() {
+        let line = serde_json::json!({
+            "timestamp": "t",
+            "fields": {
+                "ingress": "switch", "decision": "switch", "rules": "stripe-live",
+                "state": "on", "default": "off", "until": 1_790_000_000_u64,
+                "by": "admin", "reason": "refund",
+            }
+        })
+        .to_string();
+        assert_eq!(
+            render(&line),
+            "t switch      [stripe-live] on until 2026-09-21T14:13:20Z (refund) by admin"
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_json_cannot_drive_the_terminal() {
+        assert_eq!(render("{\"half\u{1b}[2K\n"), "{\"half\\u{1b}[2K");
     }
 }

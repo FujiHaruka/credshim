@@ -77,6 +77,20 @@ pub fn defaults(config: &Config) -> anyhow::Result<BTreeMap<String, State>> {
         .collect())
 }
 
+pub fn defaults_until_restart(config: &Config) -> impl Iterator<Item = (String, State)> {
+    let oauth = config
+        .oauth
+        .iter()
+        .map(|provider| (&provider.name, provider.off_by_default));
+    let ssh_keys = config
+        .ssh_keys
+        .iter()
+        .map(|key| (&key.name, key.off_by_default));
+    oauth
+        .chain(ssh_keys)
+        .map(|(name, off_by_default)| (name.clone(), State::by_default(off_by_default)))
+}
+
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     switch::parse_duration(text)
         .ok_or_else(|| "use a number with s, m, h or d, such as 30m or 2h".to_string())

@@ -8,6 +8,8 @@ use credshim_aws::eks::ApiVersion;
 use credshim_mitm::{EksToken, ProbeError, TokenRequest};
 use secrecy::ExposeSecret;
 
+use crate::ini;
+
 pub const TOPIC: &str = "aws#amazon-eks";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const CA_VARIABLES: [&str; 3] = ["AWS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE"];
@@ -177,25 +179,14 @@ fn api_version(exec_info: Option<&str>) -> ApiVersion {
 
 fn ini_value(text: &str, section: &str, key: &str) -> Option<String> {
     let mut current: Option<String> = None;
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(name) = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.rsplit_once(']'))
-            .map(|(name, _)| name)
+    for line in text.lines() {
+        if let Some(name) = ini::section(line) {
+            current = Some(name);
+        } else if current.as_deref() == Some(section)
+            && let Some((name, value)) = ini::key_value(line)
+            && name == key
         {
-            current = Some(name.split_whitespace().collect::<Vec<_>>().join(" "));
-            continue;
-        }
-        if current.as_deref() != Some(section) {
-            continue;
-        }
-        if let Some(at) = line.find(['=', ':'])
-            && line[..at].trim() == key
-        {
-            return Some(line[at + 1..].trim().to_string());
+            return Some(value.to_string());
         }
     }
     None
@@ -289,6 +280,18 @@ mod tests {
         assert_eq!(
             files.value("default", "region").as_deref(),
             Some("eu-west-1")
+        );
+    }
+
+    #[test]
+    fn key_names_are_read_in_any_case_as_in_the_aws_cli() {
+        let files = AwsFiles {
+            credentials: Some("[default]\nAWS_Access_Key_ID = CREDSHIMAWSCASE\n".into()),
+            config: None,
+        };
+        assert_eq!(
+            files.value("default", "aws_access_key_id").as_deref(),
+            Some("CREDSHIMAWSCASE")
         );
     }
 

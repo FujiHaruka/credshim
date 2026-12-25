@@ -1,6 +1,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::ini;
+
 const REAL_KEY_PREFIXES: [&str; 4] = ["AKIA", "ASIA", "ABIA", "ACCA"];
 const AWS_CACHES: [&str; 3] = ["sso/cache", "cli/cache", "login/cache"];
 const FIRST_LINE_LIMIT: u64 = 128;
@@ -147,21 +149,16 @@ impl Section {
 
 fn sections(text: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
-    for line in text.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+    for line in text.lines() {
+        if let Some(name) = ini::section(line) {
             sections.push(Section {
-                name: printable(name.trim()),
+                name: printable(&name),
                 keys: Vec::new(),
             });
         } else if let (Some(section), Some((key, value))) =
-            (sections.last_mut(), line.split_once('='))
+            (sections.last_mut(), ini::key_value(line))
         {
-            section
-                .keys
-                .push((key.trim().to_ascii_lowercase(), value.trim().to_string()));
+            section.keys.push((key, value.to_string()));
         }
     }
     sections
@@ -334,6 +331,31 @@ mod tests {
         assert!(!is_real_access_key_id("CREDSHIMAWSxxxxxxxxxxxxxxxxxxxx"));
         assert!(!is_real_access_key_id("AKIAIOSFODNN7EXAMPL"));
         assert!(!is_real_access_key_id("akiaiosfodnn7example"));
+    }
+
+    #[test]
+    fn a_real_key_is_found_in_every_form_the_aws_cli_reads() {
+        for credentials in [
+            "[default]  ; mine\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\n",
+            "[default] # mine\nAWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n",
+            "[default]\naws_access_key_id: AKIAIOSFODNN7EXAMPLE\n",
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let places = Places::from_env(home.path().to_path_buf(), |_| None);
+            std::fs::create_dir_all(places.aws_credentials.parent().unwrap()).unwrap();
+            std::fs::write(&places.aws_credentials, credentials).unwrap();
+            let mut findings = Vec::new();
+
+            aws_files(&places, &mut findings);
+
+            assert_eq!(findings.len(), 1, "{credentials:?}");
+            assert!(
+                findings[0]
+                    .detail
+                    .starts_with("~/.aws/credentials [default] holds a real AWS access key"),
+                "{findings:?}"
+            );
+        }
     }
 
     #[test]

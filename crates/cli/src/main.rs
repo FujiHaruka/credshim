@@ -9,6 +9,7 @@ mod eks;
 mod env;
 mod handoff;
 mod harden;
+mod ini;
 mod leftovers;
 mod op;
 mod preset;
@@ -1028,7 +1029,11 @@ async fn run_doctor(
     verbose: bool,
 ) -> anyhow::Result<()> {
     let proxy = proxy.or_else(doctor::proxy_from_env);
-    let ca_cert = ca_cert.or_else(|| std::env::var_os("NODE_EXTRA_CA_CERTS").map(PathBuf::from));
+    let ca_cert = ca_cert.or_else(|| {
+        std::env::var_os("NODE_EXTRA_CA_CERTS")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
     let (proxy, ca_cert) = match (proxy, ca_cert) {
         (Some(proxy), Some(ca_cert)) => (proxy, ca_cert),
         (proxy, ca_cert) => {
@@ -1125,6 +1130,8 @@ fn init_logging(audit: Option<File>) -> anyhow::Result<()> {
 }
 
 async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::Result<()> {
+    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+        .context("could not listen for SIGHUP")?;
     let loaded = load_config(config_path)?;
     let config = loaded.config;
     let backend = config.secrets()?.with_resolved_program()?;
@@ -1174,7 +1181,11 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
         )?)
     };
     if !config.oauth.is_empty() {
-        let oauth = load_oauth(&config, sources.store()?.as_ref())?;
+        let oauth = load_oauth(
+            &config,
+            sources.store()?.as_ref(),
+            VaultKey::CreateIfMissing,
+        )?;
         sources.set_oauth(Arc::new(oauth));
     }
     let routing = sources.build(&config)?;
@@ -1265,8 +1276,10 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
             anyhow::Ok((view, server))
         })
         .transpose()?;
-    let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-        .context("could not listen for SIGHUP")?;
+    let running = RunningConfig {
+        config: &config,
+        table: &loaded.table,
+    };
     let proxy = Proxy::bind(proxy_config, upstream).await?;
     let reloader = proxy.reloader();
     let stopped = proxy.wait();
@@ -1284,7 +1297,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         config_path,
                         &mut sources,
                         &reloader,
-                        &loaded.table,
+                        &running,
                         &switchboard,
                         view.as_ref().map(|(view, _)| (view.as_ref(), op_items.as_ref())),
                         sso_logins.as_deref(),
@@ -1300,7 +1313,7 @@ async fn run(config_path: Option<&Path>, listen: Option<SocketAddr>) -> anyhow::
                         config_path,
                         &mut sources,
                         &reloader,
-                        &loaded.table,
+                        &running,
                         &switchboard,
                         view.as_ref().map(|(view, _)| (view.as_ref(), op_items.as_ref())),
                         sso_logins.as_deref(),
@@ -1330,17 +1343,25 @@ fn serve_op_items(
     Ok(())
 }
 
+struct RunningConfig<'a> {
+    config: &'a config::Config,
+    table: &'a toml::Table,
+}
+
 fn reload(
     config_path: Option<&Path>,
     sources: &mut Sources,
     reloader: &Reloader,
-    running: &toml::Table,
+    running: &RunningConfig<'_>,
     switchboard: &Switchboard,
     view: Option<(&credshim_mitm::View, &op::Broker)>,
     sso_logins: Option<&LoginRequests>,
 ) -> anyhow::Result<()> {
     let loaded = load_config(config_path)?;
-    let defaults = switches::defaults(&loaded.config)?;
+    let mut defaults = switches::defaults(&loaded.config)?;
+    for (name, state) in switches::defaults_until_restart(running.config) {
+        defaults.entry(name).or_insert(state);
+    }
     let routing = sources.build(&loaded.config)?;
     let aws_rules = routing.aws.as_ref().map_or(0, |aws| aws.rules().len());
     let provider = sso_provider(&routing);
@@ -1356,7 +1377,7 @@ fn reload(
             &policy_marks(loaded.source.as_deref()),
         ));
     }
-    for section in routing::restart_only_changes(running, &loaded.table) {
+    for section in routing::restart_only_changes(running.table, &loaded.table) {
         tracing::warn!(
             section,
             "this section changed, but it takes effect only after a restart"
@@ -1438,6 +1459,13 @@ fn check(config_path: Option<&Path>) -> anyhow::Result<()> {
     let backend = config.secrets()?.with_resolved_program()?;
     check_state_paths(&config, &backend)?;
     let mut sources = Sources::new(backend, &config, Upstream::new()?)?;
+    if !config.ssh_keys.is_empty() {
+        ssh_entries(&config, sources.store()?.as_ref())?;
+    }
+    if !config.oauth.is_empty() {
+        let oauth = load_oauth(&config, sources.store()?.as_ref(), VaultKey::MayBeMissing)?;
+        sources.set_oauth(Arc::new(oauth));
+    }
     sources.build(&config)?;
     writeln!(
         std::io::stderr(),
@@ -1604,12 +1632,11 @@ async fn aws_sso_logout(config_path: Option<&Path>, name: &str) -> anyhow::Resul
     Ok(())
 }
 
-fn start_ssh_agent(
+fn ssh_entries(
     config: &config::Config,
     store: &dyn SecretStore,
-    switches: Arc<credshim_core::Switches>,
-) -> anyhow::Result<tokio::task::JoinHandle<()>> {
-    let entries = SshRule::from_specs(&config.ssh_keys)?
+) -> anyhow::Result<Vec<(SshRule, SigningKey)>> {
+    SshRule::from_specs(&config.ssh_keys)?
         .into_iter()
         .map(|rule| {
             let secret = required_secret(store, rule.secret_name())?;
@@ -1622,7 +1649,15 @@ fn start_ssh_agent(
             })?;
             Ok((rule, signer))
         })
-        .collect::<anyhow::Result<Vec<_>>>()?;
+        .collect()
+}
+
+fn start_ssh_agent(
+    config: &config::Config,
+    store: &dyn SecretStore,
+    switches: Arc<credshim_core::Switches>,
+) -> anyhow::Result<tokio::task::JoinHandle<()>> {
+    let entries = ssh_entries(config, store)?;
     let path = config.ssh_socket()?;
     let mut agent = Agent::new(entries).with_switches(switches);
     if let Some(uids) = &config.ssh.client_uids {
@@ -1729,7 +1764,17 @@ fn required_secret(store: &dyn SecretStore, name: &str) -> anyhow::Result<Secret
         .with_context(|| format!("secret {name:?} is not set; run `credshim secret set {name}`"))
 }
 
-fn load_oauth(config: &config::Config, store: &dyn SecretStore) -> anyhow::Result<OAuth> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VaultKey {
+    CreateIfMissing,
+    MayBeMissing,
+}
+
+fn load_oauth(
+    config: &config::Config,
+    store: &dyn SecretStore,
+    vault_key: VaultKey,
+) -> anyhow::Result<OAuth> {
     let providers = config
         .oauth
         .iter()
@@ -1743,6 +1788,7 @@ fn load_oauth(config: &config::Config, store: &dyn SecretStore) -> anyhow::Resul
         .collect::<anyhow::Result<Vec<_>>>()?;
     let key = match store.get(VAULT_KEY_SECRET)? {
         Some(key) => key,
+        None if vault_key == VaultKey::MayBeMissing => Vault::generate_key(),
         None => {
             let key = Vault::generate_key();
             store.set(VAULT_KEY_SECRET, key.clone()).with_context(|| {

@@ -542,3 +542,79 @@ async fn a_rejected_proposal_is_gone_and_nothing_changed() {
         text(&missing.stderr)
     );
 }
+
+#[tokio::test]
+async fn a_symlinked_env_file_and_config_are_changed_where_they_are_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let kept = home.path().join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    let proxy = start(home.path(), "").await;
+    let config = Path::new(&proxy.config);
+    std::fs::rename(config, kept.join("credshim.toml")).unwrap();
+    std::os::unix::fs::symlink("kept/credshim.toml", config).unwrap();
+    let real = fake_secret("linked-openai");
+    std::fs::write(kept.join("env"), format!("OPENAI_API_KEY={real}\n")).unwrap();
+    let env_file = home.path().join(".env");
+    std::os::unix::fs::symlink("kept/env", &env_file).unwrap();
+
+    let added = output(
+        home.path(),
+        &[
+            "add",
+            "openai",
+            "--from-env-file",
+            env_file.to_str().unwrap(),
+            "--config",
+            &proxy.config,
+        ],
+    )
+    .await;
+
+    assert!(added.status.success(), "{}", text(&added.stderr));
+    let env = std::fs::read_to_string(kept.join("env")).unwrap();
+    assert!(!env.contains(&real), "the real key stays in the file");
+    assert!(env.contains("sk-credshim-openai-"), "{env}");
+    assert!(env_file.is_symlink());
+    assert!(config.is_symlink());
+    let kept_config = std::fs::read_to_string(kept.join("credshim.toml")).unwrap();
+    assert!(
+        kept_config.contains("host = \"api.openai.com\""),
+        "{kept_config}"
+    );
+}
+
+#[tokio::test]
+async fn an_applied_proposal_names_the_sections_that_need_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let proxy = start(home.path(), "").await;
+    let draft = home.path().join("draft.toml");
+    let preset = output(home.path(), &["preset", "github-ssh"]).await;
+    std::fs::write(&draft, &preset.stdout).unwrap();
+    let proposed = output(
+        home.path(),
+        &[
+            "propose",
+            draft.to_str().unwrap(),
+            "--config",
+            &proxy.config,
+        ],
+    )
+    .await;
+    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
+    let id = proposal_id(&text(&proposed.stdout));
+
+    let (_master, tty) = terminal_with("y\n");
+    let applied = credshim(home.path())
+        .args(["review", &id, "--config", &proxy.config])
+        .stdin(Stdio::from(tty))
+        .output()
+        .await
+        .unwrap();
+
+    let stderr = text(&applied.stderr);
+    assert!(applied.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("apply only after a restart") && stderr.contains("ssh_key"),
+        "{stderr}"
+    );
+}
