@@ -411,3 +411,60 @@ async fn intercepted_request_values_never_reach_the_logs() {
 
     logs.assert_absent(&[&header_secret, &query_secret]);
 }
+
+#[tokio::test]
+async fn a_request_sent_after_upstream_closed_the_first_idle_connection_still_succeeds() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    install_crypto_provider();
+    let upstream_ca = TestCa::new();
+    let acceptor =
+        tokio_rustls::TlsAcceptor::from(upstream_ca.issue(&[API]).server_config(&[b"http/1.1"]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut idle = acceptor.accept(tcp).await.unwrap();
+        idle.shutdown().await.unwrap();
+        drop(idle);
+        closed_tx.send(()).unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(tls.read_u8().await.unwrap());
+        }
+        tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok")
+            .await
+            .unwrap();
+        tls.shutdown().await.unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dev_ca = Arc::new(CertificateAuthority::init(dir.path()).unwrap());
+    let upstream = Upstream::with_testing_hooks(TestingHooks {
+        extra_trust_anchors: vec![upstream_ca.cert_der()],
+        resolve_overrides: HashMap::from([(API.to_string(), addr)]),
+    })
+    .unwrap();
+    let mut config = ProxyConfig::new("127.0.0.1:0".parse().unwrap());
+    config.intercept = Some(Intercept::new(dev_ca.clone(), [API]));
+    let proxy = Proxy::bind(config, upstream).await.unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(dev_ca.cert_der().clone()).unwrap();
+
+    let (tcp, head) = connect(proxy.local_addr(), &format!("{API}:443")).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let mut tls = tls_over(tcp, roots, API, true).await.unwrap();
+    closed_rx.await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tls.write_all(format!("GET / HTTP/1.1\r\nhost: {API}\r\nconnection: close\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let mut answer = Vec::new();
+    let _ = tls.read_to_end(&mut answer).await;
+    server.abort();
+
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+}

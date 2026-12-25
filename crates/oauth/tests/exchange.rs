@@ -771,3 +771,37 @@ async fn revoke_query_tokens_of_another_provider_are_refused() {
     assert!(sent.lock().unwrap().is_none());
     assert!(oauth.vault().get(&foreign).is_some());
 }
+
+#[tokio::test]
+async fn refreshes_refused_with_a_successful_status_are_not_replayed_to_retries() {
+    let oauth = oauth();
+    let refresh = oauth.vault().issue(
+        "a",
+        TokenKind::Refresh,
+        &SecretString::from("real-rt"),
+        None,
+    );
+    let body = format!("grant_type=refresh_token&client_id=client-a&refresh_token={refresh}");
+    let (refused, _) = run(
+        &oauth,
+        "a.example.test",
+        "/token",
+        &body,
+        json(StatusCode::OK, "{\"error\":\"temporarily_unavailable\"}"),
+    )
+    .await;
+    assert_eq!(refused.unwrap().status(), StatusCode::OK);
+
+    let (retried, sent) = run(
+        &oauth,
+        "a.example.test",
+        "/token",
+        &body,
+        json(StatusCode::OK, "{\"access_token\":\"real-at\"}"),
+    )
+    .await;
+
+    assert!(sent.lock().unwrap().is_some(), "the retry was not sent");
+    let answer = String::from_utf8(retried.unwrap().body().to_vec()).unwrap();
+    assert!(answer.contains("access_token"), "{answer}");
+}

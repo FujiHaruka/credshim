@@ -351,6 +351,27 @@ impl TargetConnector {
     }
 }
 
+fn is_still_open(tls: &mut TlsStream<TcpStream>) -> bool {
+    let (tcp, session) = tls.get_mut();
+    let mut buffer = [0u8; 4096];
+    loop {
+        let mut received = match tcp.try_read(&mut buffer) {
+            Ok(0) => return false,
+            Ok(len) => &buffer[..len],
+            Err(err) => return err.kind() == io::ErrorKind::WouldBlock,
+        };
+        while !received.is_empty() {
+            if !matches!(session.read_tls(&mut received), Ok(1..)) {
+                return false;
+            }
+            match session.process_new_packets() {
+                Ok(state) if !state.peer_has_closed() => {}
+                _ => return false,
+            }
+        }
+    }
+}
+
 impl tower_service::Service<Uri> for TargetConnector {
     type Response = UpstreamIo;
     type Error = ConnectError;
@@ -365,7 +386,8 @@ impl tower_service::Service<Uri> for TargetConnector {
             .verified
             .lock()
             .expect("connector lock poisoned")
-            .take();
+            .take()
+            .and_then(|mut tls| is_still_open(&mut tls).then_some(tls));
         let connector = self.clone();
         Box::pin(async move {
             let tls = match verified {

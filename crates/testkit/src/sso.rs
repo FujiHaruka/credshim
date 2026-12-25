@@ -99,6 +99,7 @@ struct SsoState {
     secrets: Vec<String>,
     counts: SsoCounts,
     role_failure: Option<StatusCode>,
+    token_failure: Option<StatusCode>,
 }
 
 struct Shared {
@@ -261,6 +262,16 @@ impl MockSso {
 
     pub fn fail_role_credentials(&self, status: Option<StatusCode>) {
         self.shared.state.lock().unwrap().role_failure = status;
+    }
+
+    pub fn fail_tokens(&self, status: Option<StatusCode>) {
+        self.shared.state.lock().unwrap().token_failure = status;
+    }
+
+    pub fn revoke_access_tokens(&self) {
+        for token in self.shared.state.lock().unwrap().access_tokens.values_mut() {
+            token.revoked = true;
+        }
     }
 
     pub fn revoke_refresh_tokens(&self) {
@@ -452,6 +463,9 @@ fn device_authorization(shared: &Shared, host: &str, input: &Value) -> Response 
 fn token(shared: &Shared, input: &Value) -> Response {
     let config = shared.config.lock().unwrap().clone();
     let mut state = shared.state.lock().unwrap();
+    if let Some(status) = state.token_failure {
+        return (status, Bytes::new()).into_response();
+    }
     let Some(client_refreshable) = client_ok(&state, input) else {
         return oidc_error("invalid_client");
     };

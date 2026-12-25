@@ -32,6 +32,7 @@ const NTFY: &str = "ntfy.credshim.test";
 const START_URL: &str = "https://credshim-test.awsapps.com/start";
 const SESSION: &str = "work";
 const RULE: &str = "aws-sso-dev";
+const CLUSTER: &str = "sso-cluster";
 const DUMMY: &str = "CREDSHIMSSODUMMYACCESSKEY01";
 
 struct Fixture {
@@ -86,7 +87,7 @@ impl Fixture {
                 services: None,
                 regions: None,
                 operations: None,
-                eks_clusters: None,
+                eks_clusters: Some(vec![CLUSTER.into()]),
                 limits: Default::default(),
                 off_by_default: false,
                 takes_over: None,
@@ -123,6 +124,7 @@ impl Fixture {
             Intercept::new(dev_ca.clone(), std::iter::empty::<&str>())
                 .with_domains([credshim_aws::AWS_DOMAIN]),
         );
+        config.doctor_ca = Some(dev_ca.clone());
         config.injector = Arc::new(injector);
         config.aws = Some(Arc::new(
             Aws::new(rules, Signer::default()).with_sso(provider.clone()),
@@ -970,4 +972,125 @@ async fn an_unanswered_request_expires_says_so_and_holds_off_the_next_one() {
     assert!(error_of(&again).contains("ask again in"), "{again:?}");
     assert_eq!(f.ntfy.published().len(), 1);
     assert_eq!(f.stored(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_aws_revoked_can_be_asked_for_again() {
+    let f = Fixture::new(MockSsoConfig::default(), quick(Duration::ZERO)).await;
+    credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    let requests = f.requests(Duration::from_secs(60));
+    f.login().await;
+    f.sso.revoke_access_tokens();
+    f.sso.revoke_refresh_tokens();
+
+    let (status, body) = f.caller_identity().await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("CredShimSsoLoginRequired"), "{body}");
+
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+    let code = shown_code(f.ntfy.published()[0].body["message"].as_str().unwrap());
+    f.sso.approve(&code);
+    requests.wait_until(LoginRequestState::LoggedIn).await;
+    let (status, body) = f.caller_identity().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_login_request_waits_from_the_end_of_the_last_one() {
+    let f = Fixture::new(
+        MockSsoConfig {
+            device_expires_in_secs: 2,
+            ..MockSsoConfig::default()
+        },
+        quick(Duration::ZERO),
+    )
+    .await;
+    credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    let requests = f.requests(Duration::from_millis(900));
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+    requests.wait_until(LoginRequestState::Failed).await;
+
+    let early = requests.ask(true).await;
+    assert!(error_of(&early).contains("ask again in"), "{early:?}");
+    assert_eq!(f.ntfy.published().len(), 1);
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passing_failure_while_waiting_for_approval_does_not_end_the_login() {
+    let f = Fixture::new(MockSsoConfig::default(), quick(Duration::ZERO)).await;
+    credshim_aws::sso::store_new_topic(f.store.as_ref()).unwrap();
+    let requests = f.requests(Duration::from_secs(60));
+    f.sso.fail_tokens(Some(StatusCode::SERVICE_UNAVAILABLE));
+    assert_eq!(
+        state_of(&requests.ask(true).await),
+        LoginRequestState::Pending
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+
+    f.sso.fail_tokens(None);
+    let code = shown_code(f.ntfy.published()[0].body["message"].as_str().unwrap());
+    f.sso.approve(&code);
+
+    requests.wait_until(LoginRequestState::LoggedIn).await;
+}
+
+#[tokio::test]
+async fn an_eks_token_does_not_claim_to_outlive_the_role_credentials_that_signed_it() {
+    use secrecy::ExposeSecret;
+
+    let lifetime = Duration::from_secs(300);
+    let f = Fixture::new(
+        MockSsoConfig {
+            role_lifetime: lifetime,
+            ..MockSsoConfig::default()
+        },
+        quick(Duration::from_secs(1)),
+    )
+    .await;
+    f.login().await;
+    let ca_pem =
+        std::fs::read_to_string(f.dir.path().join("ca").join(credshim_mitm::ca::CERT_FILE))
+            .unwrap();
+
+    let token = credshim_mitm::fetch_eks_token(
+        f.proxy.local_addr(),
+        &ca_pem,
+        "test CA",
+        DUMMY,
+        &credshim_mitm::TokenRequest {
+            cluster: CLUSTER.into(),
+            region: REGION.into(),
+            api_version: Default::default(),
+            role_arn: None,
+        },
+        Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+
+    let credshim_mitm::EksToken::Issued(credential) = token else {
+        panic!("no token");
+    };
+    let value: serde_json::Value = serde_json::from_str(credential.expose_secret()).unwrap();
+    let expires = time::OffsetDateTime::parse(
+        value["status"]["expirationTimestamp"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert!(
+        expires <= time::OffsetDateTime::now_utc() + lifetime,
+        "{expires}"
+    );
 }

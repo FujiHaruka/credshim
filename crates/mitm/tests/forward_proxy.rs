@@ -588,3 +588,31 @@ async fn upstream_can_still_answer_after_the_client_half_closes() {
 
     assert_eq!(reply, b"late reply");
 }
+
+#[tokio::test]
+async fn a_download_that_keeps_flowing_after_the_client_half_closes_is_not_cut() {
+    let proxy = start_proxy_with_idle_timeout(Duration::from_secs(1)).await;
+    let (mut client, mut server) = tunnel_pair(&proxy).await;
+    let mut byte = [0; 1];
+    client.shutdown().await.unwrap();
+    within("the half-close reaching upstream", server.read(&mut byte))
+        .await
+        .unwrap();
+
+    let sending = tokio::spawn(async move {
+        for _ in 0..10 {
+            if server.write_all(b"x").await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let _ = server.shutdown().await;
+    });
+    let mut reply = Vec::new();
+    within("client reading", client.read_to_end(&mut reply))
+        .await
+        .unwrap();
+    sending.await.unwrap();
+
+    assert_eq!(reply, b"xxxxxxxxxx");
+}

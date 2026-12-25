@@ -261,17 +261,7 @@ async fn issue(req: &Parts, live: &Live) -> (Outcome, AwsLabels, Response<ProxyB
             return (Outcome::Limited(name), labels, over_limit(&over, None));
         }
     };
-    let looked_up = match rule.assumed_role() {
-        Some(_) => aws
-            .assumed(rule)
-            .await
-            .map(|assumed| (assumed.credentials, Some(assumed.expiration))),
-        None => aws
-            .credentials(rule)
-            .await
-            .map(|credentials| (credentials, None)),
-    };
-    let (credentials, credentials_expire) = match looked_up {
+    let (credentials, credentials_expire) = match aws.expiring_credentials(rule).await {
         Ok(found) => found,
         Err(err) => {
             let why = scrubbed_text(&routing.services.injector, err.to_string());
