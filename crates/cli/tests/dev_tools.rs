@@ -429,6 +429,20 @@ async fn doctor_fails_when_the_proxy_is_not_running() {
 }
 
 #[tokio::test]
+async fn doctor_reads_the_ca_of_the_config_when_the_variable_is_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let config = common::write_config(home.path(), "");
+    let doctor = common::credshim(home.path())
+        .args(["doctor", "--config", &config])
+        .env("NODE_EXTRA_CA_CERTS", "")
+        .output()
+        .await
+        .unwrap();
+    let ca = home.path().join("ca/ca.pem").display().to_string();
+    assert!(text(&doctor).contains(&ca), "{}", text(&doctor));
+}
+
+#[tokio::test]
 async fn doctor_snippets_cover_each_runtime() {
     let home = tempfile::tempdir().unwrap();
 
@@ -538,6 +552,81 @@ async fn tail_prints_recent_entries_and_follows_new_ones() {
         second.contains("deny") && second.contains("/v1/chat/completions"),
         "{second}"
     );
+}
+
+#[tokio::test]
+async fn tail_follows_the_log_through_a_rotation_without_repeating_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let audit = home.path().join("audit.jsonl");
+    let entry = |path: &str| {
+        format!(
+            "{{\"timestamp\":\"t\",\"fields\":{{\"ingress\":\"connect\",\"path\":\"{path}\"}}}}\n"
+        )
+    };
+    std::fs::write(&audit, entry("/one") + &entry("/two")).unwrap();
+    let config = home.path().join("credshim.toml");
+    std::fs::write(
+        &config,
+        format!("[audit]\npath = \"{}\"\n", audit.display()),
+    )
+    .unwrap();
+    let mut child = common::credshim(home.path())
+        .args(["tail", "-n", "1", "--config", config.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut next = async || {
+        tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+            .await
+            .expect("no entry in time")
+            .unwrap()
+            .expect("tail ended")
+    };
+    assert!(next().await.contains("/two"));
+
+    let rotated = home.path().join("audit.jsonl.1");
+    std::fs::rename(&audit, &rotated).unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rotated)
+        .unwrap()
+        .write_all(entry("/late").as_bytes())
+        .unwrap();
+    std::fs::write(&audit, entry("/new")).unwrap();
+
+    let first = next().await;
+    let second = next().await;
+    assert!(first.contains("/late"), "{first}");
+    assert!(second.contains("/new"), "{second}");
+    assert!(child.try_wait().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn tail_takes_any_number_of_entries() {
+    let home = tempfile::tempdir().unwrap();
+    let audit = home.path().join("audit.jsonl");
+    std::fs::write(&audit, "").unwrap();
+    let config = home.path().join("credshim.toml");
+    std::fs::write(
+        &config,
+        format!("[audit]\npath = \"{}\"\n", audit.display()),
+    )
+    .unwrap();
+    let shown = common::output(
+        home.path(),
+        &[
+            "tail",
+            "--no-follow",
+            "-n",
+            "18446744073709551615",
+            "--config",
+            config.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert!(shown.status.success(), "{}", text(&shown));
 }
 
 #[tokio::test]

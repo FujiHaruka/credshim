@@ -153,7 +153,7 @@ After you change rules or secrets, run `sudo $bin service reload` in the admin s
 
 - Requests in progress (including streaming responses and WebSockets) run to the end on the configuration from before the reload. The next request uses the new configuration. This includes the next request on a connection that stays open.
 - Limit counters carry over.
-- `service reload` first checks that the service user can read the configuration and the secrets (`run --check`). If it cannot, the reload fails and changes nothing. If the proxy fails to reload, it also keeps running on its current configuration. The result goes to the service log (`/var/lib/credshim/credshim.log` on macOS, `journalctl -u credshim` on Linux).
+- `service reload` first checks that the service user can read the configuration and every secret it names, SSH keys and OAuth client secrets included (`run --check`). If it cannot, the reload fails and changes nothing. If the proxy fails to reload, it also keeps running on its current configuration. The result goes to the service log (`/var/lib/credshim/credshim.log` on macOS, `journalctl -u credshim` on Linux).
 - An open connection to a host that had no rule is relayed without looking inside, so a rule added for that host does not apply until the client reconnects.
 
 The table shows which settings apply on reload and which need a restart. If you change a setting that needs a restart and then reload, the log shows a warning.
@@ -174,7 +174,7 @@ credshim add github --name github-work               # a second key for the same
 
 - `add` hands the key to the running proxy through the view socket. The proxy writes the preset's rule to the config as it is, stores the key, and loads the rule at once. `add` prints the dummy (`OPENAI_API_KEY='sk-credshim-openai-…'`), and `credshim env --keys` prints them all. `/etc/credshim/keys.env` and `policy.txt` catch up at the next `service reload`.
 - It only adds. The rule name and the secret name must be new: a name the config uses, a secret that is stored, or a name that starts with `credshim-` (kept for CredShim's own secrets) is refused. So the developer user cannot replace a key the admin stored or change where a key goes, and the destination comes from the preset built into the binary, not from whoever runs `add`. Replacing a key and every other rule stay with the admin: [propose](#proposing-a-change) them.
-- With `--from-env-file`, the key comes from a file that the developer user, and so its agents, could read before. The proxy takes it but marks the rule: `config policy`, `policy.txt` and the dashboard show it with `!!` until the admin stores a new key with `credshim-svc secret set <name>`. The line in the file gets the dummy in place of the key (`--var` names another variable). Create a new key at the provider and revoke the old one when you can ([Replace existing credentials](install.md#6-replace-existing-credentials)).
+- With `--from-env-file`, the key comes from a file that the developer user, and so its agents, could read before. The proxy takes it but marks the rule: `config policy`, `policy.txt` and the dashboard show it with `!!` until the admin stores a new key with `credshim-svc secret set <name>`. The line in the file gets the dummy in place of the key (`--var` names another variable). If the file sets the variable on more than one line, `add` names the lines and changes nothing; leave only the line with the key in use. Create a new key at the provider and revoke the old one when you can ([Replace existing credentials](install.md#6-replace-existing-credentials)).
 - Without `--from-env-file`, a person types or pastes the key at a terminal, which shows a `*` for each character; `add` refuses a pipe.
 - The rule gets the preset's environment variable unless another rule has it, and the preset's base URL prefix unless another rule has it (then `/<name>`).
 - Each addition is in the audit log with the rule, the preset, whether the key came from a file, and the uid that added it, and the config gets a comment that says the same.
@@ -207,7 +207,8 @@ sudo $bin review 1a2b3c4d --reject                   # drop one
 
 - `review <id>` prints the table of destinations for the proxy's copy, and what each entry it replaces is now, then asks for confirmation. Check every destination marked `!!` with the service first.
 - It then asks for each secret the proposal names that is not stored yet (typed at the terminal, which shows a `*` for each character, as with `secret set`), generates each SSH key it names that does not exist yet (printing the public key), writes the config, and runs `service reload`. If the reload's check fails, it puts the old config back and the proposal keeps waiting. It ends with the `aws sso login` command for each new AWS SSO session.
-- Sections that need a restart, such as OAuth and SSH, still need `sudo $bin service install` afterwards ([Applying changes](#applying-changes)).
+- Sections that need a restart, such as OAuth and SSH, still need `sudo $bin service install` afterwards ([Applying changes](#applying-changes)); `review` names them at the end.
+- `review` runs as root and does not write through a symbolic link. If `config.toml` is one, replace it with the file it points to.
 - Applying and rejecting are in the audit log, by `admin`.
 - In the trial setup, run `credshim review` as yourself; it ends with the reload command instead of running it.
 

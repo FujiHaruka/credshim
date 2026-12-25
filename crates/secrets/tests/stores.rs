@@ -339,6 +339,10 @@ fn command_store_reports_failures_without_output() {
     assert!(matches!(err, StoreError::Command { .. }));
     assert!(!err.to_string().contains(&secret), "{err}");
 
+    let endless = command_store(dir.path(), "exec yes", Duration::from_secs(10));
+    let err = endless.get("openai").unwrap_err().to_string();
+    assert!(err.contains("printed more than"), "{err}");
+
     let empty = command_store(dir.path(), "true", Duration::from_secs(10));
     assert_eq!(value(&empty, "openai"), None);
 }

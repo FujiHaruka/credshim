@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 
 use crate::changes::{
     Marks, Proposal, config_dir_of, lock_dir, merge, now, rfc3339, section_names, summary,
-    valid_config, write_replacing,
+    valid_config, write_replacing, write_through_links,
 };
 use crate::config::{self, Config};
 use crate::handoff::{Handoff, shell_word};
@@ -80,6 +80,26 @@ fn target(
     })
 }
 
+impl Target {
+    fn check_link(&self) -> anyhow::Result<()> {
+        if self.service && self.config.is_symlink() {
+            bail!(
+                "{} is a symbolic link, and `credshim review`, which runs as root, does not write through one; replace it with the file it points to",
+                self.config.display()
+            );
+        }
+        Ok(())
+    }
+
+    fn write(&self, contents: &[u8]) -> anyhow::Result<()> {
+        if self.service {
+            write_replacing(&self.config, contents)
+        } else {
+            write_through_links(&self.config, contents)
+        }
+    }
+}
+
 fn list(target: &Target, handoff: &Handoff) -> anyhow::Result<()> {
     let proposals = Proposal::list(&target.dir)?;
     let mut out = String::new();
@@ -119,11 +139,12 @@ fn list(target: &Target, handoff: &Handoff) -> anyhow::Result<()> {
 }
 
 fn apply(target: &Target, handoff: &Handoff, id: &str) -> anyhow::Result<()> {
+    target.check_link()?;
     let (proposal, text) = Proposal::open(&target.dir, id)?;
     let current = config::read(&target.config)?;
     let merged = merge(&current, &text)?;
     valid_config(&merged.text).context("the proposal no longer applies to the config")?;
-    let (incoming, _) = config::parse(&text).map_err(|problem| problem.error)?;
+    let (incoming, incoming_table) = config::parse(&text).map_err(|problem| problem.error)?;
     let (running, _) =
         config::parse(&current).map_err(|problem| problem.into_error(&target.config))?;
     let mut out = format!(
@@ -168,11 +189,12 @@ fn apply(target: &Target, handoff: &Handoff, id: &str) -> anyhow::Result<()> {
     let current = config::read(&target.config)?;
     let merged = merge(&current, &text)?;
     valid_config(&merged.text).context("the proposal no longer applies to the config")?;
-    write_replacing(&target.config, merged.text.as_bytes())?;
+    target.write(merged.text.as_bytes())?;
     if target.service
         && let Err(err) = service::reload(false)
     {
-        write_replacing(&target.config, current.as_bytes())
+        target
+            .write(current.as_bytes())
             .context("could not put the old config back")?;
         bail!(
             "the service did not take the new config, so the old one is back and proposal {id} still waits: {err:#}"
@@ -184,6 +206,9 @@ fn apply(target: &Target, handoff: &Handoff, id: &str) -> anyhow::Result<()> {
     writeln!(stderr, "applied proposal {id}")?;
     if !target.service {
         writeln!(stderr, "Reload the proxy to use it: {}", handoff.reload())?;
+    }
+    if let Some(note) = crate::draft::restart_note(&incoming_table, handoff) {
+        writeln!(stderr, "{note}")?;
     }
     for session in &incoming.aws_sso_sessions {
         writeln!(
@@ -364,4 +389,32 @@ fn audit(target: &Target, decision: &str, proposal: &Proposal, text: &str) {
         return;
     };
     let _ = writeln!(file, "{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_symlinked_config_is_followed_only_when_it_is_not_the_services() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept.toml");
+        let config = dir.path().join("config.toml");
+        std::fs::write(&kept, "old").unwrap();
+        std::os::unix::fs::symlink("kept.toml", &config).unwrap();
+        let mut target = Target {
+            config: config.clone(),
+            dir: dir.path().to_path_buf(),
+            service: true,
+        };
+
+        let err = target.check_link().unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+
+        target.service = false;
+        target.check_link().unwrap();
+        target.write(b"new").unwrap();
+        assert!(config.is_symlink());
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "new");
+    }
 }
