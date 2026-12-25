@@ -79,6 +79,19 @@ struct LoginState {
     loaded_at: Option<Instant>,
     refresh_after: Option<Instant>,
     warned_read_only: bool,
+    rejected: Option<RejectedToken>,
+}
+
+#[derive(Clone)]
+struct RejectedToken {
+    login_id: String,
+    expires_at: SystemTime,
+}
+
+impl RejectedToken {
+    fn covers(&self, login: &StoredLogin) -> bool {
+        self.login_id == login.login_id && login.token.expires_at <= self.expires_at
+    }
 }
 
 impl LoginState {
@@ -86,6 +99,25 @@ impl LoginState {
         self.current = Some(login);
         self.serial += 1;
         self.refresh_after = None;
+    }
+
+    fn reject_current(&mut self) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        let expires_at = std::mem::replace(&mut current.token.expires_at, SystemTime::UNIX_EPOCH);
+        if expires_at > SystemTime::UNIX_EPOCH {
+            self.rejected = Some(RejectedToken {
+                login_id: current.login_id.clone(),
+                expires_at,
+            });
+        }
+    }
+
+    fn has_rejected(&self, login: &StoredLogin) -> bool {
+        self.rejected
+            .as_ref()
+            .is_some_and(|rejected| rejected.covers(login))
     }
 
     fn usable(&self, now: SystemTime) -> Option<(SecretString, u64)> {
@@ -207,7 +239,10 @@ impl SsoProvider {
         )
     }
 
-    pub async fn credentials(&self, rule: &str) -> Result<Arc<AwsCredentials>, CredentialError> {
+    pub async fn credentials(
+        &self,
+        rule: &str,
+    ) -> Result<(Arc<AwsCredentials>, SystemTime), CredentialError> {
         let slot = self
             .roles
             .get(rule)
@@ -224,7 +259,7 @@ impl SsoProvider {
         if let Some((credentials, expiration)) = &usable
             && *expiration > now + self.options.refresh_before
         {
-            return Ok(credentials.clone());
+            return Ok((credentials.clone(), *expiration));
         }
         let recent_failure = role
             .failed
@@ -241,7 +276,11 @@ impl SsoProvider {
                         if retried == serial {
                             return Err(CredentialError::LoginRequired(session.to_string()));
                         }
-                        self.fetch(session, &token, &slot.role).await
+                        let fetched = self.fetch(session, &token, &slot.role).await;
+                        if matches!(fetched, Err(CredentialError::LoginRequired(_))) {
+                            self.invalidate(session, retried).await;
+                        }
+                        fetched
                     }
                     other => other,
                 };
@@ -256,9 +295,9 @@ impl SsoProvider {
             Ok(fresh) => fresh,
             Err(err @ CredentialError::Unavailable { .. }) => {
                 return match usable {
-                    Some((credentials, _)) => {
+                    Some(usable) => {
                         tracing::warn!(%rule, error = %err, "keeping AWS role credentials that are about to expire");
-                        Ok(credentials)
+                        Ok(usable)
                     }
                     None => Err(err),
                 };
@@ -287,7 +326,7 @@ impl SsoProvider {
             expiration,
         });
         tracing::info!(%rule, "fetched AWS role credentials from IAM Identity Center");
-        Ok(credentials)
+        Ok((credentials, expiration))
     }
 
     async fn fetch(
@@ -371,10 +410,8 @@ impl SsoProvider {
             return;
         };
         let mut login = state.login.lock().await;
-        if login.serial == serial
-            && let Some(current) = login.current.as_mut()
-        {
-            current.token.expires_at = SystemTime::UNIX_EPOCH;
+        if login.serial == serial {
+            login.reject_current();
         }
     }
 
@@ -411,6 +448,7 @@ impl SsoProvider {
         let session = state.session.clone();
         let login_id = refreshed.login_id.clone();
         let expires_at = refreshed.token.expires_at;
+        let rejected = login.rejected.clone();
         let store = self.store.clone();
         let written = tokio::task::spawn_blocking(move || {
             let mut kept = Kept::Removed;
@@ -423,7 +461,9 @@ impl SsoProvider {
                         None
                     }
                     Some(stored)
-                        if stored.login_id != login_id || stored.token.expires_at > expires_at =>
+                        if stored.login_id != login_id
+                            || (stored.token.expires_at > expires_at
+                                && !rejected.as_ref().is_some_and(|r| r.covers(&stored))) =>
                     {
                         kept = Kept::Newer(Box::new(stored));
                         None
@@ -504,10 +544,11 @@ impl SsoProvider {
         };
         match stored {
             Some(stored)
-                if login.current.as_ref().is_none_or(|current| {
-                    current.login_id != stored.login_id
-                        || current.token.expires_at < stored.token.expires_at
-                }) =>
+                if !login.has_rejected(&stored)
+                    && login.current.as_ref().is_none_or(|current| {
+                        current.login_id != stored.login_id
+                            || current.token.expires_at < stored.token.expires_at
+                    }) =>
             {
                 self.record_login(&state.session, &stored);
                 login.replace(stored);

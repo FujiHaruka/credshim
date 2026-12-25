@@ -190,15 +190,13 @@ impl<'a> Exchange<'a> {
             );
             return Ok(replay.response());
         }
-        let (response, rotated_to) = self
-            .exchange(parts, raw, doc, Some(dummy.clone()), send)
-            .await?;
-        if !response.status().is_success() {
+        let (response, refresh_held) = self.exchange(parts, raw, doc, Some(dummy), send).await?;
+        let Some(refresh_held) = refresh_held else {
             return Ok(response);
-        }
+        };
         *slot = Some(Replay {
             at: Instant::now(),
-            refresh_held: rotated_to.unwrap_or(dummy),
+            refresh_held,
             status: response.status(),
             headers: response.headers().clone(),
             body: response.body().clone(),
@@ -266,7 +264,7 @@ impl<'a> Exchange<'a> {
                 }
             })?
             .to_bytes();
-        let (body, rotated_to) = if !head.status.is_success() {
+        let (body, refresh_held) = if !head.status.is_success() {
             (body, None)
         } else {
             match self.kind {
@@ -284,7 +282,7 @@ impl<'a> Exchange<'a> {
         head.headers.remove(header::TRANSFER_ENCODING);
         head.headers
             .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
-        Ok((Response::from_parts(head, body), rotated_to))
+        Ok((Response::from_parts(head, body), refresh_held))
     }
 
     fn own_query_tokens(&self) -> Result<Vec<String>, ExchangeError> {
@@ -399,14 +397,14 @@ impl<'a> Exchange<'a> {
                 }
             }
         });
-        let rotated_to = match &sent_refresh {
-            Some((old, _)) if rotated.is_some() && !kept => {
-                vault.remove(old);
+        let refresh_held = sent_refresh.map(|(old, _)| match rotated {
+            Some(rotated) if !kept => {
+                vault.remove(&old);
                 rotated
             }
-            _ => None,
-        };
-        Ok((Bytes::from(doc.to_bytes().to_vec()), rotated_to))
+            _ => old,
+        });
+        Ok((Bytes::from(doc.to_bytes().to_vec()), refresh_held))
     }
 }
 

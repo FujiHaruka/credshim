@@ -105,8 +105,20 @@ impl Aws {
         &self,
         rule: &AwsRule,
     ) -> Result<Arc<AwsCredentials>, CredentialError> {
+        self.expiring_credentials(rule)
+            .await
+            .map(|(credentials, _)| credentials)
+    }
+
+    pub async fn expiring_credentials(
+        &self,
+        rule: &AwsRule,
+    ) -> Result<(Arc<AwsCredentials>, Option<SystemTime>), CredentialError> {
         match rule.source() {
-            Source::AssumeRole(_) => self.assumed(rule).await.map(|assumed| assumed.credentials),
+            Source::AssumeRole(_) => self
+                .assumed(rule)
+                .await
+                .map(|assumed| (assumed.credentials, Some(assumed.expiration))),
             Source::Static { .. } | Source::Sso(_) => self.direct_credentials(rule).await,
         }
     }
@@ -121,24 +133,32 @@ impl Aws {
             .find(|candidate| candidate.name() == role.source)
             .ok_or_else(missing)?;
         assume
-            .credentials(rule.name(), || self.direct_credentials(source))
+            .credentials(rule.name(), || async {
+                self.direct_credentials(source)
+                    .await
+                    .map(|(credentials, _)| credentials)
+            })
             .await
     }
 
     async fn direct_credentials(
         &self,
         rule: &AwsRule,
-    ) -> Result<Arc<AwsCredentials>, CredentialError> {
+    ) -> Result<(Arc<AwsCredentials>, Option<SystemTime>), CredentialError> {
         let missing = || CredentialError::NotLoaded(rule.name().to_string());
         match rule.source() {
-            Source::Static { .. } => self.signer.credentials(rule.name()).ok_or_else(missing),
-            Source::Sso(_) => {
-                self.sso
-                    .as_ref()
-                    .ok_or_else(missing)?
-                    .credentials(rule.name())
-                    .await
-            }
+            Source::Static { .. } => self
+                .signer
+                .credentials(rule.name())
+                .map(|credentials| (credentials, None))
+                .ok_or_else(missing),
+            Source::Sso(_) => self
+                .sso
+                .as_ref()
+                .ok_or_else(missing)?
+                .credentials(rule.name())
+                .await
+                .map(|(credentials, expiration)| (credentials, Some(expiration))),
             Source::AssumeRole(_) => Err(missing()),
         }
     }

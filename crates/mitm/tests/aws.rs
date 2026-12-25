@@ -1087,3 +1087,41 @@ async fn a_signed_data_channel_outside_the_allow_list_never_reaches_aws() {
     );
     assert!(f.mock.requests().is_empty());
 }
+
+#[tokio::test]
+async fn a_signed_accept_encoding_still_matches_the_signature_aws_checks() {
+    let f = Fixture::new().await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/x-amz-json-1.0"),
+    );
+    headers.insert(
+        "x-amz-target",
+        HeaderValue::from_static("DynamoDB_20120810.ListTables"),
+    );
+    headers.insert("accept-encoding", HeaderValue::from_static("gzip"));
+
+    let (status, _, bytes) = f
+        .send(
+            "POST",
+            DYNAMODB,
+            "/",
+            "dynamodb",
+            headers,
+            Body::Hashed(b"{}".to_vec()),
+        )
+        .await;
+
+    let requests = f.mock.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers["accept-encoding"], "identity");
+    assert!(
+        requests[0].headers["authorization"]
+            .to_str()
+            .unwrap()
+            .contains("accept-encoding")
+    );
+    assert_eq!(requests[0].verdict, Ok(()));
+    assert_eq!(status, StatusCode::OK, "{}", text(&bytes));
+}

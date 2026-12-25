@@ -178,9 +178,10 @@ async fn start_device(api: &Api<'_>) -> Result<PendingDeviceLogin, LoginError> {
 
 async fn poll_device(api: &Api<'_>, pending: &PendingDeviceLogin) -> Result<Token, LoginError> {
     let mut interval = pending.authorization.interval.max(MIN_POLL_INTERVAL);
+    let mut failing: Option<ApiError> = None;
     loop {
         if Instant::now() + interval > pending.deadline {
-            return Err(LoginError::TimedOut);
+            return Err(failing.map_or(LoginError::TimedOut, LoginError::from));
         }
         tokio::time::sleep(interval).await;
         match api
@@ -189,10 +190,14 @@ async fn poll_device(api: &Api<'_>, pending: &PendingDeviceLogin) -> Result<Toke
         {
             Ok(token) => return Ok(token),
             Err(err) => match err.code() {
-                Some("authorization_pending") => {}
-                Some("slow_down") => interval += SLOW_DOWN_STEP,
+                Some("authorization_pending") => failing = None,
+                Some("slow_down") => {
+                    failing = None;
+                    interval += SLOW_DOWN_STEP;
+                }
                 Some("expired_token") => return Err(LoginError::TimedOut),
                 Some("access_denied") => return Err(LoginError::Denied(err.to_string())),
+                _ if err.is_transient() => failing = Some(err),
                 _ => return Err(err.into()),
             },
         }

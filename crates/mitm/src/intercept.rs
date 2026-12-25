@@ -508,6 +508,12 @@ impl Session {
             Ok(forward) => forward,
             Err(refused) => return *refused,
         };
+        if services.scrub {
+            parts.headers.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static("identity"),
+            );
+        }
         let (outcome, body, aws, aws_permit) = match &services.aws {
             Some(aws) => match self
                 .through_aws(services, aws, &mut parts, body, outcome)
@@ -518,12 +524,6 @@ impl Session {
             },
             None => (outcome, body, None, None),
         };
-        if services.scrub {
-            parts.headers.insert(
-                header::ACCEPT_ENCODING,
-                HeaderValue::from_static("identity"),
-            );
-        }
         let method = parts.method.clone();
         let response = match websocket_upgrade(&parts) {
             Some(protocol) => self.upgrade(parts, body, protocol).await,

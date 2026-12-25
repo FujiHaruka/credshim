@@ -108,6 +108,16 @@ impl ApiError {
         }
     }
 
+    pub fn is_transient(&self) -> bool {
+        match self {
+            ApiError::Transport(_) => true,
+            ApiError::Service { status, .. } => {
+                status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
+            }
+            ApiError::Malformed => false,
+        }
+    }
+
     pub fn status(&self) -> Option<StatusCode> {
         match self {
             ApiError::Service { status, .. } => Some(*status),

@@ -36,7 +36,7 @@ pub enum LoginRequestError {
     #[error("no [[aws_sso_role]] uses an [[aws_sso_session]] named {0:?}")]
     UnknownSession(String),
     #[error(
-        "a login for AWS SSO session {session:?} was asked for less than {} seconds ago; ask again in {wait} seconds",
+        "the last login for AWS SSO session {session:?} ended less than {} seconds ago; ask again in {wait} seconds",
         REQUEST_COOLDOWN.as_secs()
     )]
     TooSoon { session: String, wait: u64 },
@@ -238,6 +238,7 @@ impl LoginRequests {
             }
         }
         if let Some(entry) = self.requested().get_mut(&session) {
+            entry.at = Instant::now();
             entry.progress = Progress::Done(finished);
         }
     }
