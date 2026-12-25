@@ -27,7 +27,7 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-rpassword = "7"
+rpassword = "7.5"
 rustix = { workspace = true, features = ["termios"] }
 rustls.workspace = true
 secrecy.workspace = true

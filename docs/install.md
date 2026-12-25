@@ -89,7 +89,7 @@ This example uses OpenAI. For other services, see [Presets](../README.md#presets
 # Add the rule (the dummy key is generated at random each time)
 $bin preset openai | sudo -u $user tee -a /var/lib/credshim/config.toml >/dev/null
 
-# Register the real key (typed at the terminal, never passed through command-line arguments or environment variables)
+# Register the real key (typed or pasted at the terminal, which shows a * for each character, and never passed through command-line arguments or environment variables)
 credshim-svc secret set openai
 
 # Make the running proxy reload its config and put the new dummy in /etc/credshim/keys.env
