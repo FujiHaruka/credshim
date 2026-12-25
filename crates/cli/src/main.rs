@@ -1783,7 +1783,7 @@ fn secret_set(config_path: Option<&Path>, name: &str) -> anyhow::Result<()> {
     let store = backend.open()?;
     let value = non_empty_value(
         name,
-        rpassword::prompt_password(format!("value for {name}: "))
+        prompt_masked(&format!("value for {name}: "))
             .context("could not read the value from the terminal")?,
     )?;
     store.set(name, value)?;
@@ -1797,6 +1797,15 @@ fn secret_set(config_path: Option<&Path>, name: &str) -> anyhow::Result<()> {
     }
     writeln!(std::io::stderr(), "stored {name}")?;
     Ok(())
+}
+
+fn prompt_masked(prompt: &str) -> std::io::Result<String> {
+    rpassword::prompt_password_with_config(
+        prompt,
+        rpassword::ConfigBuilder::new()
+            .password_feedback_mask('*')
+            .build(),
+    )
 }
 
 fn non_empty_value(name: &str, value: String) -> anyhow::Result<SecretString> {

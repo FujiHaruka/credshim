@@ -53,7 +53,7 @@ pub async fn add(options: Add<'_>) -> anyhow::Result<()> {
                         .unwrap_or_default()
                 );
             }
-            let value = rpassword::prompt_password(format!(
+            let value = crate::prompt_masked(&format!(
                 "new {} key for {name} (create one at the provider for CredShim): ",
                 preset.name
             ))

@@ -89,7 +89,7 @@ OpenAI を例にする。ほかのサービスは [プリセット](README.md#�
 # ルールを追加する（ダミーのキーは毎回ランダムに作られる）
 $bin preset openai | sudo -u $user tee -a /var/lib/credshim/config.toml >/dev/null
 
-# 本物のキーを登録する（端末から入力する。コマンドライン引数や環境変数は経由しない）
+# 本物のキーを登録する（端末で打つか貼り付ける。1文字ごとに * が表示される。コマンドライン引数や環境変数は経由しない）
 credshim-svc secret set openai
 
 # 動いているプロキシに設定を読み直させ、/etc/credshim/keys.env に新しいダミーを載せる
