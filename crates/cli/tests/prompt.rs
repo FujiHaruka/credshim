@@ -47,8 +47,11 @@ fn type_at_prompt(home: &Path, args: &[&str], input: &str) -> String {
 
     let mut reading = false;
     for _ in 0..600 {
-        let modes = tcgetattr(&slave).unwrap().local_modes;
-        if !modes.intersects(LocalModes::ECHO | LocalModes::ICANON) {
+        if tcgetattr(&slave).is_ok_and(|terminal| {
+            !terminal
+                .local_modes
+                .intersects(LocalModes::ECHO | LocalModes::ICANON)
+        }) {
             reading = true;
             break;
         }
@@ -62,15 +65,13 @@ fn type_at_prompt(home: &Path, args: &[&str], input: &str) -> String {
     } else {
         let _ = child.kill();
     }
-    let status = child.wait().unwrap();
-
-    let mut end = slave;
-    end.write_all(b"\x04").unwrap();
+    drop(slave);
     let mut shown = Vec::new();
-    let mut byte = [0];
-    while master.read(&mut byte).unwrap() == 1 && byte[0] != 4 {
-        shown.push(byte[0]);
+    let mut chunk = [0; 1024];
+    while let Ok(read @ 1..) = master.read(&mut chunk) {
+        shown.extend_from_slice(&chunk[..read]);
     }
+    let status = child.wait().unwrap();
     let shown = String::from_utf8(shown).unwrap();
     assert!(reading && status.success(), "{status}: {shown}");
     shown
